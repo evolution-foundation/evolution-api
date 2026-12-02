@@ -171,6 +171,13 @@ async function bootstrap() {
     server = ServerUP[httpServer.TYPE];
   }
 
+  // Node closes idle keep-alive sockets after 5 s (+1 s buffer). Clients that pool connections and ignore the
+  // `Keep-Alive: timeout` header (Go, Python, Java, most reverse proxies) can reuse a socket right as it closes
+  // and get ECONNRESET / "socket hang up" on a POST that never reached the API. Keep idle sockets open longer
+  // than typical client and proxy idle timeouts (60 s) so the client is the one that closes them.
+  server.keepAliveTimeout = httpServer.KEEPALIVE_TIMEOUT;
+  server.headersTimeout = httpServer.KEEPALIVE_TIMEOUT + 1000;
+
   eventManager.init(server);
 
   const sentryConfig = configService.get<SentryConfig>('SENTRY');
