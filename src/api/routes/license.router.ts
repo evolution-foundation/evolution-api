@@ -23,12 +23,15 @@ export function buildLicenseRouter(rc: RuntimeContext): Router {
       return res.status(200).json({ status: 'active', message: 'License is already active' });
     }
 
-    if (rc.registerUrl) {
+    const redirectUri = (req.query.redirect_uri as string) || undefined;
+
+    // The redirect_uri is bound to the registration when it starts, so a pending
+    // link is only reusable by a caller asking for the same redirect.
+    if (rc.registerUrl && rc.registerRedirectUri === (redirectUri ?? '')) {
       return res.status(200).json({ status: 'pending', register_url: rc.registerUrl });
     }
 
     try {
-      const redirectUri = (req.query.redirect_uri as string) || undefined;
       const url = await initRegistration(rc, redirectUri);
       logger.info(`Registration URL issued: ${url}`);
       return res.status(200).json({ status: 'pending', register_url: url });
