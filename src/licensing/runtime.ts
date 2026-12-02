@@ -15,7 +15,7 @@ import { NextFunction, Request, Response } from 'express';
 import { activateIntegrity } from './integrity';
 import { RegisterExchangeResponse, RuntimeContextSnapshot } from './model';
 import { loadOrCreateInstanceID, loadRuntimeData, saveRuntimeData } from './store';
-import { postSigned, postUnsigned, readErrorMessage } from './transport';
+import { isRejectedCredential, postSigned, postUnsigned, readErrorMessage } from './transport';
 
 const logger = new Logger('Licensing');
 
@@ -179,7 +179,14 @@ export async function initializeRuntime(opts: InitializeOptions = {}): Promise<R
     } catch (err) {
       rc.apiKey = '';
       logger.debug(`Global API key not accepted by licensing server: ${readErrorMessage(err)}`);
-      await autoRegisterOrWait(rc);
+      // Only a key the server refused may be replaced by an e-mail issued one;
+      // outages and save errors keep the operator's key for the next boot.
+      if (isRejectedCredential(err)) {
+        await autoRegisterOrWait(rc);
+      } else {
+        printRegistrationBanner(rc);
+        rc.setActive(false);
+      }
     }
   } else {
     await autoRegisterOrWait(rc);
