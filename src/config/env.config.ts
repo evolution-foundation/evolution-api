@@ -471,6 +471,10 @@ export class ConfigService {
   }
 
   private envProcess(): Env {
+    // Must exceed the idle timeout of pooled clients (Go net/http: 90 s) so the client closes idle sockets first.
+    // Only positive integers are accepted; 0 would disable the timeout and negatives break headersTimeout.
+    const keepAliveTimeout = Number.parseInt(process.env?.SERVER_KEEPALIVE_TIMEOUT);
+
     return {
       SERVER: {
         NAME: process.env?.SERVER_NAME || 'evolution',
@@ -479,7 +483,7 @@ export class ConfigService {
         URL: process.env.SERVER_URL,
         DISABLE_DOCS: process.env?.SERVER_DISABLE_DOCS === 'true',
         DISABLE_MANAGER: process.env?.SERVER_DISABLE_MANAGER === 'true',
-        KEEPALIVE_TIMEOUT: Number.parseInt(process.env?.SERVER_KEEPALIVE_TIMEOUT) || 65000,
+        KEEPALIVE_TIMEOUT: Number.isInteger(keepAliveTimeout) && keepAliveTimeout > 0 ? keepAliveTimeout : 95000,
       },
       CORS: {
         ORIGIN: process.env.CORS_ORIGIN?.split(',') || ['*'],
