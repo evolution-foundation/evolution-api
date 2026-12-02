@@ -390,6 +390,37 @@ export async function completeActivation(
 
   await activateInstance(rc);
 
+  markActivated(rc, apiKey, tier);
+}
+
+/**
+ * Activates with a value that may already be an api_key. The value is stored
+ * only after the licensing server accepts it, so a wrong code never ends up as
+ * the saved license.
+ */
+async function activateWithApiKey(rc: RuntimeContext, apiKey: string): Promise<boolean> {
+  rc.apiKey = apiKey;
+  try {
+    await activateInstance(rc);
+  } catch (err) {
+    rc.apiKey = '';
+    logger.debug(`Value is not a valid api_key either: ${readErrorMessage(err)}`);
+    return false;
+  }
+
+  rc.registerUrl = '';
+  rc.registerToken = '';
+  try {
+    await saveRuntimeData({ apiKey, tier: rc.tier, customerId: 0 });
+  } catch (err) {
+    logger.warn(`Could not save license: ${readErrorMessage(err)}`);
+  }
+
+  markActivated(rc, apiKey, rc.tier);
+  return true;
+}
+
+function markActivated(rc: RuntimeContext, apiKey: string, tier: string): void {
   rc.recomputeContextHash();
   rc.setActive(true);
   activateIntegrity(rc);
@@ -480,17 +511,28 @@ export async function initRegistration(rc: RuntimeContext, redirectUri?: string)
 
 /** Handles the activation callback — exchanges code, saves and activates. */
 export async function activateWithCode(rc: RuntimeContext, code: string): Promise<void> {
-  const exchangeResp = await postUnsigned<RegisterExchangeResponse>('/v1/register/exchange', {
-    authorization_code: code,
-    instance_id: rc.instanceId,
-  });
-
-  const result = exchangeResp.data;
-  if (!result?.api_key) {
-    throw new Error('Invalid or expired code');
+  let result: RegisterExchangeResponse | undefined;
+  let exchangeErr: unknown;
+  try {
+    const exchangeResp = await postUnsigned<RegisterExchangeResponse>('/v1/register/exchange', {
+      authorization_code: code,
+      instance_id: rc.instanceId,
+    });
+    result = exchangeResp.data;
+  } catch (err) {
+    exchangeErr = err;
   }
 
-  await completeActivation(rc, result.api_key, result.tier, result.customer_id);
+  if (result?.api_key) {
+    await completeActivation(rc, result.api_key, result.tier, result.customer_id);
+    return;
+  }
+
+  // The code may already have been traded for an api_key outside the instance,
+  // which burns it; accept that api_key as well.
+  if (await activateWithApiKey(rc, code)) return;
+
+  throw exchangeErr ?? new Error('Invalid or expired code');
 }
 
 /** Convenience helper for routes that need a public-safe view of the runtime. */
