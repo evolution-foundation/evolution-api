@@ -39,6 +39,7 @@ export class RuntimeContext {
   public version: string;
   public registerUrl = '';
   public registerToken = '';
+  public registerRedirectUri = '';
 
   private active = false;
   private ctxHash: Buffer = Buffer.alloc(32);
@@ -475,6 +476,7 @@ export async function initRegistration(rc: RuntimeContext, redirectUri?: string)
   const resp = await postUnsigned<{ register_url: string; token: string }>('/v1/register/init', payload);
   rc.registerUrl = resp.data?.register_url ?? '';
   rc.registerToken = resp.data?.token ?? '';
+  rc.registerRedirectUri = redirectUri ?? '';
   return rc.registerUrl;
 }
 
