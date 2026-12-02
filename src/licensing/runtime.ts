@@ -204,8 +204,8 @@ async function autoRegisterOrWait(rc: RuntimeContext): Promise<void> {
 
 /**
  * tryAutoRegisterFromEnv attempts a silent license activation using only the
- * operator email from EVOLUTION_OPERATOR_EMAIL. The customer must have completed
- * at least one manual registration in the past.
+ * operator email from EVOLUTION_OPERATOR_EMAIL. Whether the email alone is enough
+ * to get a key is decided by the licensing server.
  *
  * Returns true on success. Returns false on any failure — the caller is expected
  * to fall back to the manual flow. Non-fatal best-effort path.
