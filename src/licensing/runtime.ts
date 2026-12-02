@@ -119,7 +119,8 @@ export function trackMessageRecv(): void {
  *   1. Load or create instance ID (hardware-based, persistent)
  *   2. If license exists in DB → activate locally (works even if licensing server is down)
  *   3. If no license but globalApiKey is set → try to use it as api_key
- *   4. Otherwise → inactive; gate middleware will return 503 until activation
+ *   4. Otherwise → try EVOLUTION_OPERATOR_EMAIL auto-activation
+ *   5. Otherwise → inactive; gate middleware will return 503 until activation
  */
 export async function initializeRuntime(opts: InitializeOptions = {}): Promise<RuntimeContext> {
   const tier = opts.tier || 'evolution-api';
@@ -176,27 +177,29 @@ export async function initializeRuntime(opts: InitializeOptions = {}): Promise<R
       activateIntegrity(rc);
       logger.info('Global API key accepted — license saved and activated');
     } catch (err) {
-      // Not a valid api_key — fall through to registration flow.
       rc.apiKey = '';
-      printRegistrationBanner();
-      rc.setActive(false);
       logger.debug(`Global API key not accepted by licensing server: ${readErrorMessage(err)}`);
+      await autoRegisterOrWait(rc);
     }
   } else {
-    // No license in DB and no globalApiKey — try silent auto-activation via email.
-    // EVOLUTION_OPERATOR_EMAIL in .env signals: "this email already registered
-    // manually once before, please skip the browser flow".
-    const autoOk = await tryAutoRegisterFromEnv(rc);
-    if (autoOk) {
-      logger.info('License activated automatically via EVOLUTION_OPERATOR_EMAIL');
-    } else {
-      printRegistrationBanner(rc);
-      rc.setActive(false);
-    }
+    await autoRegisterOrWait(rc);
   }
 
   globalRC = rc;
   return rc;
+}
+
+/**
+ * Last boot step when no stored license applies: try silent activation via
+ * EVOLUTION_OPERATOR_EMAIL, otherwise stay inactive until the browser flow runs.
+ */
+async function autoRegisterOrWait(rc: RuntimeContext): Promise<void> {
+  if (await tryAutoRegisterFromEnv(rc)) {
+    logger.info('License activated automatically via EVOLUTION_OPERATOR_EMAIL');
+    return;
+  }
+  printRegistrationBanner(rc);
+  rc.setActive(false);
 }
 
 /**
