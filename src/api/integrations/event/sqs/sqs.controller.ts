@@ -24,7 +24,14 @@ export class SqsController extends EventController implements EventControllerInt
     const awsConfig = configService.get<Sqs>('SQS');
 
     if (awsConfig.DEV_QUEUE_URL) {
-      this.sqs = new SQS({ endpoint: awsConfig.DEV_QUEUE_URL, region: awsConfig.REGION });
+      this.sqs = new SQS({
+        endpoint: awsConfig.DEV_QUEUE_URL,
+        region: awsConfig.REGION,
+        credentials: {
+          accessKeyId: awsConfig.ACCESS_KEY_ID || 'local',
+          secretAccessKey: awsConfig.SECRET_ACCESS_KEY || 'local',
+        },
+      });
     } else {
       this.sqs = new SQS({
         credentials: { accessKeyId: awsConfig.ACCESS_KEY_ID, secretAccessKey: awsConfig.SECRET_ACCESS_KEY },
