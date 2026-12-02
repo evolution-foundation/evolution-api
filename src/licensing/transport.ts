@@ -38,6 +38,12 @@ export async function getUnsigned<T = unknown>(path: string): Promise<AxiosRespo
   return httpClient.get<T>(resolveEndpoint() + path);
 }
 
+/** True when the licensing server answered and refused the credential (401/403). */
+export function isRejectedCredential(err: unknown): boolean {
+  const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+  return status === 401 || status === 403;
+}
+
 export function readErrorMessage(err: unknown): string {
   if (axios.isAxiosError(err)) {
     const data = err.response?.data as { message?: string; error?: string } | undefined;
