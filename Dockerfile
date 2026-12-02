@@ -22,6 +22,7 @@ COPY ./package*.json ./
 COPY ./patches ./patches
 COPY ./tsconfig.json ./
 COPY ./tsup.config.ts ./
+COPY ./patches ./patches
 
 RUN --mount=type=ssh,id=default npm ci
 
