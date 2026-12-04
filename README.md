@@ -203,6 +203,10 @@ Deploy Evolution API with optimized infrastructure through our HostGator partner
 
 [**Evolution API VPS — HostGator**](https://evolution-api.com/vps-evolution-api)
 
+You can also deploy it on your own server with Appdonia:
+
+[![Deploy on Appdonia](https://appdonia.com/images/badges/deploy-on-appdonia.svg)](https://appdonia.com/self-host/evolution-api)
+
 ---
 
 ## Telemetry
