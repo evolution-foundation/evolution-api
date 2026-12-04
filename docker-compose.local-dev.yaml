@@ -1,0 +1,69 @@
+services:
+  api:
+    container_name: evolution_api_dev
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    restart: unless-stopped
+    depends_on:
+      evolution-postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    ports:
+      - "8080:8080"
+      - "9229:9229"
+    volumes:
+      - .:/evolution
+      - evolution_node_modules:/evolution/node_modules
+      - evolution_instances_dev:/evolution/instances
+    env_file:
+      - .env
+    environment:
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:evolution_dev@evolution-postgres:5432/evolution_db?schema=evolution_api
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis:6379/6
+      AUTHENTICATION_API_KEY: local-dev-api-key
+      LOG_LEVEL: ERROR,WARN,DEBUG,INFO,LOG,VERBOSE,DARK,WEBHOOKS,WEBSOCKET
+    networks:
+      - evolution-dev-net
+
+  evolution-postgres:
+    container_name: evolution_postgres_dev
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: evolution_db
+      POSTGRES_USER: evolution
+      POSTGRES_PASSWORD: evolution_dev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U evolution -d evolution_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - evolution_postgres_dev:/var/lib/postgresql/data
+    networks:
+      - evolution-dev-net
+
+  redis:
+    container_name: evolution_redis_dev
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - evolution_redis_dev:/data
+    networks:
+      - evolution-dev-net
+
+volumes:
+  evolution_node_modules:
+  evolution_instances_dev:
+  evolution_postgres_dev:
+  evolution_redis_dev:
+
+networks:
+  evolution-dev-net:
+    name: evolution-dev-net
+    driver: bridge
