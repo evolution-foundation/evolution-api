@@ -1067,7 +1067,7 @@ export class BaileysStartupService extends ChannelStartupService {
         this.historySyncLastProgress = normalizedProgress;
 
         if (syncType === proto.HistorySync.HistorySyncType.ON_DEMAND) {
-          console.log('received on-demand history sync, messages=', messages);
+          console.log('received on-demand history sync, message count=', messages.length);
         }
         console.log(
           `recv ${chats.length} chats, ${contacts.length} contacts, ${messages.length} msgs (is latest: ${isLatest}, progress: ${progress}%), type: ${syncType}`,
@@ -1287,23 +1287,18 @@ export class BaileysStartupService extends ChannelStartupService {
               ].some((err) => param?.includes?.(err)),
             )
           ) {
-            this.logger.warn(`Message ignored with messageStubParameters: ${JSON.stringify(received, null, 2)}`);
+            this.logger.warn('Message ignored with messageStubParameters');
             continue;
           }
           if (received.message?.conversation || received.message?.extendedTextMessage?.text) {
             const text = received.message?.conversation || received.message?.extendedTextMessage?.text;
 
             if (text == 'requestPlaceholder' && !requestId) {
-              const messageId = await this.client.requestPlaceholderResend(received.key);
-
-              console.log('requested placeholder resync, id=', messageId);
-            } else if (requestId) {
-              console.log('Message received from phone, id=', requestId, received);
+              await this.client.requestPlaceholderResend(received.key);
             }
 
             if (text == 'onDemandHistSync') {
-              const messageId = await this.client.fetchMessageHistory(50, received.key, received.messageTimestamp!);
-              console.log('requested on-demand sync, id=', messageId);
+              await this.client.fetchMessageHistory(50, received.key, received.messageTimestamp!);
             }
           }
 
@@ -1384,7 +1379,7 @@ export class BaileysStartupService extends ChannelStartupService {
                   data: { name: received.pushName },
                 });
               } catch {
-                console.log(`Chat insert record ignored: ${received.key.remoteJid} - ${this.instanceId}`);
+                this.logger.verbose('Chat insert record ignored');
               }
             }
           }
@@ -1556,21 +1551,18 @@ export class BaileysStartupService extends ChannelStartupService {
             if (!cachedTimestamp) {
               if (!received.key.fromMe) {
                 if (msg.status === status[3]) {
-                  this.logger.log(`Update not read messages ${remoteJid}`);
                   await this.updateChatUnreadMessages(remoteJid);
                 } else if (msg.status === status[4]) {
-                  this.logger.log(`Update readed messages ${remoteJid} - ${timestamp}`);
                   await this.updateMessagesReadedByTimestamp(remoteJid, timestamp);
                 }
               } else {
                 // is send message by me
-                this.logger.log(`Update readed messages ${remoteJid} - ${timestamp}`);
                 await this.updateMessagesReadedByTimestamp(remoteJid, timestamp);
               }
 
               await this.baileysCache.set(messageKey, true, this.MESSAGE_CACHE_TTL_SECONDS);
             } else {
-              this.logger.info(`Update readed messages duplicated ignored [avoid deadlock]: ${messageKey}`);
+              this.logger.info('Ignoring duplicate read message update to avoid deadlock');
             }
 
             if (isMedia) {
@@ -1661,7 +1653,8 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
-          this.logger.verbose(messageRaw);
+          const { messageType, key } = messageRaw;
+          this.logger.verbose({ event: Events.MESSAGES_UPSERT, messageType, fromMe: key.fromMe === true });
 
           sendTelemetry(`received.message.${messageRaw.messageType ?? 'unknown'}`);
 
@@ -1673,7 +1666,6 @@ export class BaileysStartupService extends ChannelStartupService {
 
             messageRaw.key.addressingMode = 'pn';
           }
-          console.log(messageRaw);
 
           this.sendDataWebhook(Events.MESSAGES_UPSERT, messageRaw);
 
@@ -1753,7 +1745,7 @@ export class BaileysStartupService extends ChannelStartupService {
     },
 
     'messages.update': async (args: { update: Partial<WAMessage>; key: WAMessageKey }[], settings: any) => {
-      this.logger.verbose(`Update messages ${JSON.stringify(args, undefined, 2)}`);
+      this.logger.verbose({ event: Events.MESSAGES_UPDATE, messageCount: args.length });
 
       const readChatToUpdate: Record<string, true> = {}; // {remoteJid: true}
 
@@ -1865,9 +1857,7 @@ export class BaileysStartupService extends ChannelStartupService {
             findMessage = messages[0] || null;
 
             if (!findMessage?.id) {
-              this.logger.verbose(
-                `Original message not found for update. Skipping. This is expected for protocol messages or ephemeral events not saved to the database. Key: ${JSON.stringify(key)}`,
-              );
+              this.logger.verbose('Skipping update because the original message was not found');
               continue;
             }
 
@@ -1878,9 +1868,6 @@ export class BaileysStartupService extends ChannelStartupService {
               key.remoteJid = findMessage.key.remoteJid;
             }
             if (findMessage?.key?.remoteJid && findMessage.key.remoteJid !== key.remoteJid) {
-              this.logger.verbose(
-                `Updating key.remoteJid from ${key.remoteJid} to ${findMessage.key.remoteJid} based on stored message`,
-              );
               key.remoteJid = findMessage.key.remoteJid;
             }
             message.messageId = findMessage.id;
@@ -1916,7 +1903,6 @@ export class BaileysStartupService extends ChannelStartupService {
 
               if (!cachedTimestamp) {
                 if (status[update.status] === status[4]) {
-                  this.logger.log(`Update as read in message.update ${remoteJid} - ${timestamp}`);
                   await this.updateMessagesReadedByTimestamp(remoteJid, timestamp);
                   await this.baileysCache.set(messageKey, true, this.MESSAGE_CACHE_TTL_SECONDS);
                 }
@@ -1926,9 +1912,7 @@ export class BaileysStartupService extends ChannelStartupService {
                   data: { status: status[update.status] },
                 });
               } else {
-                this.logger.info(
-                  `Update readed messages duplicated ignored in message.update [avoid deadlock]: ${messageKey}`,
-                );
+                this.logger.info('Ignoring duplicate read message update to avoid deadlock');
               }
             }
           }
@@ -1953,7 +1937,7 @@ export class BaileysStartupService extends ChannelStartupService {
               try {
                 await this.prismaRepository.chat.update({ where: { id: existingChat.id }, data: chatToInsert });
               } catch {
-                console.log(`Chat insert record ignored: ${chatToInsert.remoteJid} - ${chatToInsert.instanceId}`);
+                this.logger.verbose('Chat insert record ignored');
               }
             }
           }
@@ -2600,11 +2584,9 @@ export class BaileysStartupService extends ChannelStartupService {
 
     const sender = isWA.jid.toLowerCase();
 
-    this.logger.verbose(`Sending message to ${sender}`);
-
     try {
       if (options?.delay) {
-        this.logger.verbose(`Typing for ${options.delay}ms to ${sender}`);
+        this.logger.verbose(`Typing for ${options.delay}ms`);
         if (options.delay > 20000) {
           let remainingDelay = options.delay;
           while (remainingDelay > 20000) {
@@ -2850,7 +2832,7 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      this.logger.verbose(messageSent);
+      this.logger.verbose({ event: Events.SEND_MESSAGE, fromMe: messageRaw.key.fromMe === true });
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
@@ -4049,7 +4031,6 @@ export class BaileysStartupService extends ChannelStartupService {
         const cached = cachedNumbers.find((cached) => cached.jidOptions.includes(user.jid.replace('+', '')));
 
         if (cached) {
-          this.logger.verbose(`Number ${user.number} found in cache`);
           return new OnWhatsAppDto(
             cached.remoteJid,
             true,
@@ -4786,7 +4767,6 @@ export class BaileysStartupService extends ChannelStartupService {
       const cacheConf = this.configService.get<CacheConf>('CACHE');
 
       if ((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED) {
-        this.logger.verbose(`Updating cache for group: ${groupJid}`);
         await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
       }
 
@@ -4804,7 +4784,6 @@ export class BaileysStartupService extends ChannelStartupService {
 
     if ((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED) {
       if (await groupMetadataCache?.has(groupJid)) {
-        console.log(`Cache request for group: ${groupJid}`);
         const meta = await groupMetadataCache.get(groupJid);
 
         if (Date.now() - meta.timestamp > 3600000) {
@@ -4814,7 +4793,6 @@ export class BaileysStartupService extends ChannelStartupService {
         return meta.data;
       }
 
-      console.log(`Cache request for group: ${groupJid} - not found`);
       return await this.updateGroupMetadataCache(groupJid);
     }
 
