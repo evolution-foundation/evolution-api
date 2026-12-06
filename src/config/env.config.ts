@@ -382,6 +382,7 @@ export type Proxy = {
   PROTOCOL?: string;
   USERNAME?: string;
   PASSWORD?: string;
+  CONNECT_TIMEOUT_MS: number;
 };
 
 export type AudioConverter = {
@@ -470,6 +471,12 @@ export class ConfigService {
   }
 
   private envProcess(): Env {
+    const proxyConnectTimeout = Number(process.env.PROXY_CONNECT_TIMEOUT_MS?.trim() || '30000');
+    const proxyConnectTimeoutMs =
+      Number.isInteger(proxyConnectTimeout) && proxyConnectTimeout >= 0 && proxyConnectTimeout <= 2_147_483_647
+        ? proxyConnectTimeout
+        : 30000;
+
     return {
       SERVER: {
         NAME: process.env?.SERVER_NAME || 'evolution',
@@ -920,6 +927,7 @@ export class ConfigService {
         PROTOCOL: process.env?.PROXY_PROTOCOL,
         USERNAME: process.env?.PROXY_USERNAME,
         PASSWORD: process.env?.PROXY_PASSWORD,
+        CONNECT_TIMEOUT_MS: proxyConnectTimeoutMs,
       },
       AUDIO_CONVERTER: {
         API_URL: process.env?.API_AUDIO_CONVERTER,
