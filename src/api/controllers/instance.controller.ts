@@ -375,9 +375,14 @@ export class InstanceController {
         };
       }
 
-      // Fallback for Baileys (uses different mechanism)
       if (state === 'open' || state === 'connecting') {
         if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) instance.clearCacheChatwoot();
+
+        if (typeof instance.restartConnection === 'function') {
+          await instance.restartConnection();
+          await delay(2000);
+          return instance.qrCode;
+        }
 
         instance.client?.ws?.close();
         instance.client?.end(new Error('restart'));
