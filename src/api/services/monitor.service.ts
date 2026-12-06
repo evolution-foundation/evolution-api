@@ -3,14 +3,16 @@ import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { channelController } from '@api/server.module';
 import { Events, Integration } from '@api/types/wa.types';
-import { CacheConf, Chatwoot, ConfigService, Database, DelInstance, ProviderSession } from '@config/env.config';
+import { CacheConf, Chatwoot, ConfigService, Database, DelInstance, Env, ProviderSession } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { INSTANCE_DIR, STORE_DIR } from '@config/path.config';
 import { NotFoundException } from '@exceptions';
+import { bootConnectDelay, limitConcurrency } from '@utils/bootConnect';
 import { execFileSync } from 'child_process';
 import EventEmitter2 from 'eventemitter2';
 import { rmSync } from 'fs';
 import { join } from 'path';
+import { setTimeout as delay } from 'timers/promises';
 
 import { CacheService } from './cache.service';
 
@@ -270,7 +272,7 @@ export class WAMonitoringService {
     }
   }
 
-  private async setInstance(instanceData: InstanceDto) {
+  private async setInstance(instanceData: InstanceDto, jitterMs: number) {
     const instance = channelController.init(instanceData, {
       configService: this.configService,
       eventEmitter: this.eventEmitter,
@@ -299,6 +301,9 @@ export class WAMonitoringService {
       instanceData.integration === Integration.EVOLUTION ||
       instanceData.integration === Integration.EVOHUB
     ) {
+      const delayMs = jitterMs > 0 ? bootConnectDelay(jitterMs, Math.random()) : 0;
+      if (delayMs > 0) await delay(delayMs);
+
       this.logger.info(
         `Auto-connecting instance "${instanceData.instanceName}" (status: ${instanceData.connectionStatus})`,
       );
@@ -312,33 +317,53 @@ export class WAMonitoringService {
     this.waInstances[instanceData.instanceName] = instance;
   }
 
+  private async loadBootInstances<T>(items: readonly T[], read: (item: T) => InstanceDto | Promise<InstanceDto>) {
+    const { CONNECT_CONCURRENCY: concurrency, CONNECT_JITTER_MS: jitterMs } =
+      this.configService.get<Env['BOOT']>('BOOT');
+    const logError = (error: unknown) => this.logger.error(error);
+
+    await limitConcurrency(
+      items,
+      concurrency,
+      async (item) => {
+        const instance = await read(item);
+        if (!instance) return;
+
+        const connection = this.setInstance(instance, jitterMs);
+        if (concurrency || jitterMs) {
+          await connection;
+        } else {
+          // Preserve background connections with the default configuration.
+          void connection.catch(logError);
+        }
+      },
+      logError,
+    );
+  }
+
   private async loadInstancesFromRedis() {
     const keys = await this.cache.keys();
 
     if (keys?.length > 0) {
-      await Promise.all(
-        keys.map(async (k) => {
-          const instanceData = await this.prismaRepository.instance.findUnique({
-            where: { id: k.split(':')[1] },
-          });
+      await this.loadBootInstances(keys, async (k) => {
+        const instanceData = await this.prismaRepository.instance.findUnique({
+          where: { id: k.split(':')[1] },
+        });
 
-          if (!instanceData) {
-            return;
-          }
+        if (!instanceData) {
+          return;
+        }
 
-          const instance = {
-            instanceId: k.split(':')[1],
-            instanceName: k.split(':')[2],
-            integration: instanceData.integration,
-            token: instanceData.token,
-            number: instanceData.number,
-            businessId: instanceData.businessId,
-            connectionStatus: instanceData.connectionStatus as any, // Pass connection status
-          };
-
-          this.setInstance(instance);
-        }),
-      );
+        return {
+          instanceId: k.split(':')[1],
+          instanceName: k.split(':')[2],
+          integration: instanceData.integration,
+          token: instanceData.token,
+          number: instanceData.number,
+          businessId: instanceData.businessId,
+          connectionStatus: instanceData.connectionStatus as any, // Pass connection status
+        };
+      });
     }
   }
 
@@ -353,20 +378,16 @@ export class WAMonitoringService {
       return;
     }
 
-    await Promise.all(
-      instances.map(async (instance) => {
-        this.setInstance({
-          instanceId: instance.id,
-          instanceName: instance.name,
-          integration: instance.integration,
-          token: instance.token,
-          number: instance.number,
-          businessId: instance.businessId,
-          ownerJid: instance.ownerJid,
-          connectionStatus: instance.connectionStatus as any, // Pass connection status
-        });
-      }),
-    );
+    await this.loadBootInstances(instances, (instance) => ({
+      instanceId: instance.id,
+      instanceName: instance.name,
+      integration: instance.integration,
+      token: instance.token,
+      number: instance.number,
+      businessId: instance.businessId,
+      ownerJid: instance.ownerJid,
+      connectionStatus: instance.connectionStatus as any, // Pass connection status
+    }));
   }
 
   private async loadInstancesFromProvider() {
@@ -376,22 +397,20 @@ export class WAMonitoringService {
       return;
     }
 
-    await Promise.all(
-      instances?.data?.map(async (instanceId: string) => {
-        const instance = await this.prismaRepository.instance.findUnique({
-          where: { id: instanceId },
-        });
+    await this.loadBootInstances<string>(instances.data, async (instanceId) => {
+      const instance = await this.prismaRepository.instance.findUnique({
+        where: { id: instanceId },
+      });
 
-        this.setInstance({
-          instanceId: instance.id,
-          instanceName: instance.name,
-          integration: instance.integration,
-          token: instance.token,
-          businessId: instance.businessId,
-          connectionStatus: instance.connectionStatus as any, // Pass connection status
-        });
-      }),
-    );
+      return {
+        instanceId: instance.id,
+        instanceName: instance.name,
+        integration: instance.integration,
+        token: instance.token,
+        businessId: instance.businessId,
+        connectionStatus: instance.connectionStatus as any, // Pass connection status
+      };
+    });
   }
 
   private removeInstance() {
