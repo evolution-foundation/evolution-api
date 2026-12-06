@@ -8,3 +8,7 @@ export const status: Record<number, wa.StatusMessage> = {
   4: 'READ',
   5: 'PLAYED',
 };
+
+export function getMessageUpdateStatus(update: { status?: number | null }): wa.StatusMessage | undefined {
+  return typeof update.status === 'number' ? status[update.status] : undefined;
+}
