@@ -1,3 +1,4 @@
+import { DEFAULT_RECONNECT_CONFIG, MAX_RECONNECT_DELAY_MS, ReconnectConfig } from '@utils/reconnectPolicy';
 import { isBooleanString } from 'class-validator';
 import dotenv from 'dotenv';
 
@@ -425,6 +426,7 @@ export interface Env {
   WEBHOOK: Webhook;
   PUSHER: Pusher;
   CONFIG_SESSION_PHONE: ConfigSessionPhone;
+  CONFIG_RECONNECT: ReconnectConfig;
   BAILEYS: Baileys;
   QRCODE: QrCode;
   TYPEBOT: Typebot;
@@ -448,6 +450,11 @@ export interface Env {
 }
 
 export type Key = keyof Env;
+
+function readReconnectInteger(value: string | undefined, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER) {
+  const number = Number(value?.trim() || fallback);
+  return Number.isSafeInteger(number) && number >= min && number <= max ? number : fallback;
+}
 
 export class ConfigService {
   constructor() {
@@ -829,6 +836,34 @@ export class ConfigService {
       CONFIG_SESSION_PHONE: {
         CLIENT: process.env?.CONFIG_SESSION_PHONE_CLIENT || 'Evolution API',
         NAME: process.env?.CONFIG_SESSION_PHONE_NAME || 'Chrome',
+      },
+      CONFIG_RECONNECT: {
+        MAX_DELAY_MS: readReconnectInteger(
+          process.env.CONFIG_RECONNECT_MAX_DELAY_MS,
+          DEFAULT_RECONNECT_CONFIG.MAX_DELAY_MS,
+          0,
+          MAX_RECONNECT_DELAY_MS,
+        ),
+        JITTER_PERCENT: readReconnectInteger(
+          process.env.CONFIG_RECONNECT_JITTER_PERCENT,
+          DEFAULT_RECONNECT_CONFIG.JITTER_PERCENT,
+          0,
+          50,
+        ),
+        STABLE_MS: readReconnectInteger(process.env.CONFIG_RECONNECT_STABLE_MS, DEFAULT_RECONNECT_CONFIG.STABLE_MS, 1),
+        MAX_ATTEMPTS: readReconnectInteger(
+          process.env.CONFIG_RECONNECT_MAX_ATTEMPTS,
+          DEFAULT_RECONNECT_CONFIG.MAX_ATTEMPTS,
+        ),
+        CIRCUIT_MAX_DROPS: readReconnectInteger(
+          process.env.CONFIG_RECONNECT_CIRCUIT_MAX_DROPS,
+          DEFAULT_RECONNECT_CONFIG.CIRCUIT_MAX_DROPS,
+        ),
+        CIRCUIT_WINDOW_MS: readReconnectInteger(
+          process.env.CONFIG_RECONNECT_CIRCUIT_WINDOW_MS,
+          DEFAULT_RECONNECT_CONFIG.CIRCUIT_WINDOW_MS,
+          1,
+        ),
       },
       BAILEYS: {
         VERSION: process.env?.CONFIG_BAILEYS_VERSION,
