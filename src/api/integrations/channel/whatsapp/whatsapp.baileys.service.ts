@@ -82,7 +82,7 @@ import { BadRequestException, InternalServerErrorException, NotFoundException } 
 import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
-import { Instance, Message } from '@prisma/client';
+import { Instance, InstanceConnectionStatus, Message, Prisma } from '@prisma/client';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
@@ -157,6 +157,7 @@ import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
 import { BaileysMessageProcessor } from './baileysMessage.processor';
+import { shouldPersistConnectionStatus } from './helpers/connectionStatus.helper';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
@@ -284,6 +285,10 @@ export class BaileysStartupService extends ChannelStartupService {
 
   public stateConnection: wa.StateConnection = { state: 'close' };
 
+  private connectionEventOrder = 0;
+  private persistedConnectionStatus?: InstanceConnectionStatus;
+  private connectionStatusWrites: Promise<void> = Promise.resolve();
+
   public phoneNumber: string;
 
   public get connectionStatus() {
@@ -294,6 +299,7 @@ export class BaileysStartupService extends ChannelStartupService {
     // Mark instance as deleting to prevent reconnection attempts.
     this.isDeleting = true;
     this.endSession = true;
+    const eventOrder = ++this.connectionEventOrder;
 
     this.messageProcessor.onDestroy();
 
@@ -349,10 +355,7 @@ export class BaileysStartupService extends ChannelStartupService {
       await this.prismaRepository.session.delete({ where: { sessionId: this.instanceId } });
     }
 
-    await this.prismaRepository.instance.update({
-      where: { id: this.instanceId },
-      data: { connectionStatus: 'close' },
-    });
+    await this.persistConnectionStatus('close', eventOrder);
   }
 
   public async getProfileName() {
@@ -388,6 +391,39 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
+  private persistConnectionStatus(
+    next: InstanceConnectionStatus,
+    eventOrder: number,
+    data?: Omit<Prisma.InstanceUpdateInput, 'connectionStatus'>,
+  ) {
+    // Serialize in-flight writes so an older update cannot finish after a newer one.
+    const write = this.connectionStatusWrites.then(async () => {
+      if (eventOrder !== this.connectionEventOrder) return;
+
+      const where = { id: this.instanceId };
+      this.persistedConnectionStatus ??= (
+        await this.prismaRepository.instance.findUnique({ where, select: { connectionStatus: true } })
+      )?.connectionStatus;
+
+      const statusChanged = shouldPersistConnectionStatus(
+        this.persistedConnectionStatus,
+        next,
+        eventOrder,
+        this.connectionEventOrder,
+      );
+      if (!statusChanged && (!data || eventOrder !== this.connectionEventOrder)) return;
+
+      await this.prismaRepository.instance.update({
+        where,
+        data: { ...data, ...(statusChanged ? { connectionStatus: next } : {}) },
+      });
+      this.persistedConnectionStatus = next;
+    });
+
+    this.connectionStatusWrites = write.catch(() => undefined);
+    return write;
+  }
+
   private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
     // Enhanced logging for connection updates
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
@@ -400,6 +436,9 @@ export class BaileysStartupService extends ChannelStartupService {
       isDeleting: this.isDeleting,
       endSession: this.endSession,
     });
+
+    if (!qr && !connection) return;
+    const eventOrder = ++this.connectionEventOrder;
 
     if (qr) {
       if (this.instance.qrcode.count === this.configService.get<QrCode>('QRCODE').LIMIT) {
@@ -416,12 +455,15 @@ export class BaileysStartupService extends ChannelStartupService {
           );
         }
 
+        const profileName = await this.getProfileName();
+        if (eventOrder !== this.connectionEventOrder) return;
+
         this.sendDataWebhook(Events.CONNECTION_UPDATE, {
           instance: this.instance.name,
           state: 'refused',
           statusReason: DisconnectReason.connectionClosed,
           wuid: this.instance.wuid,
-          profileName: await this.getProfileName(),
+          profileName,
           profilePictureUrl: this.instance.profilePictureUrl,
         });
 
@@ -443,7 +485,10 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (this.phoneNumber) {
         await delay(1000);
-        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber);
+        if (eventOrder !== this.connectionEventOrder) return;
+        const pairingCode = await this.client.requestPairingCode(this.phoneNumber);
+        if (eventOrder !== this.connectionEventOrder) return;
+        this.instance.qrcode.pairingCode = pairingCode;
       } else {
         this.instance.qrcode.pairingCode = null;
       }
@@ -479,10 +524,7 @@ export class BaileysStartupService extends ChannelStartupService {
         ),
       );
 
-      await this.prismaRepository.instance.update({
-        where: { id: this.instanceId },
-        data: { connectionStatus: 'connecting' },
-      });
+      if (!connection) await this.persistConnectionStatus('connecting', eventOrder);
     }
 
     if (connection) {
@@ -531,8 +573,11 @@ export class BaileysStartupService extends ChannelStartupService {
         // Add 3 second delay before reconnection to prevent rapid reconnection loops
         this.logger.info('Reconnecting in 3 seconds...');
         setTimeout(async () => {
-          await this.connectToWhatsapp(this.phoneNumber);
+          if (eventOrder === this.connectionEventOrder && !this.endSession) {
+            await this.connectToWhatsapp(this.phoneNumber);
+          }
         }, 3000);
+        await this.persistConnectionStatus('close', eventOrder);
       } else {
         this.logger.info(`Skipping reconnection for status code ${statusCode} (code is in codesToNotReconnect list)`);
         this.sendDataWebhook(Events.STATUS_INSTANCE, {
@@ -543,15 +588,12 @@ export class BaileysStartupService extends ChannelStartupService {
           disconnectionObject: JSON.stringify(lastDisconnect),
         });
 
-        await this.prismaRepository.instance.update({
-          where: { id: this.instanceId },
-          data: {
-            connectionStatus: 'close',
-            disconnectionAt: new Date(),
-            disconnectionReasonCode: statusCode,
-            disconnectionObject: JSON.stringify(lastDisconnect),
-          },
+        await this.persistConnectionStatus('close', eventOrder, {
+          disconnectionAt: new Date(),
+          disconnectionReasonCode: statusCode,
+          disconnectionObject: JSON.stringify(lastDisconnect),
         });
+        if (eventOrder !== this.connectionEventOrder) return;
 
         if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
           this.chatwootService.eventWhatsapp(
@@ -596,15 +638,12 @@ export class BaileysStartupService extends ChannelStartupService {
       `,
       );
 
-      await this.prismaRepository.instance.update({
-        where: { id: this.instanceId },
-        data: {
-          ownerJid: this.instance.wuid,
-          profileName: (await this.getProfileName()) as string,
-          profilePicUrl: this.instance.profilePictureUrl,
-          connectionStatus: 'open',
-        },
+      await this.persistConnectionStatus('open', eventOrder, {
+        ownerJid: this.instance.wuid,
+        profileName: (await this.getProfileName()) as string,
+        profilePicUrl: this.instance.profilePictureUrl,
       });
+      if (eventOrder !== this.connectionEventOrder) return;
 
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
         this.chatwootService.eventWhatsapp(
@@ -626,6 +665,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
     if (connection === 'connecting') {
       this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+      await this.persistConnectionStatus('connecting', eventOrder);
     }
   }
 
@@ -806,6 +846,8 @@ export class BaileysStartupService extends ChannelStartupService {
     this.endSession = false;
 
     this.client = makeWASocket(socketConfig);
+    this.connectionEventOrder++;
+    this.persistedConnectionStatus = undefined;
 
     if (this.localSettings.wavoipToken && this.localSettings.wavoipToken.length > 0) {
       useVoiceCallsBaileys(this.localSettings.wavoipToken, this.client, this.connectionStatus.state as any, true);
@@ -2107,7 +2149,8 @@ export class BaileysStartupService extends ChannelStartupService {
   };
 
   private eventHandler() {
-    this.client.ev.process(async (events) => {
+    const client = this.client;
+    client.ev.process(async (events) => {
       this.eventProcessingQueue = this.eventProcessingQueue.then(async () => {
         try {
           if (!this.endSession) {
@@ -2133,8 +2176,8 @@ export class BaileysStartupService extends ChannelStartupService {
               this.sendDataWebhook(Events.CALL, call);
             }
 
-            if (events['connection.update']) {
-              this.connectionUpdate(events['connection.update']);
+            if (events['connection.update'] && client === this.client) {
+              this.connectionUpdate(events['connection.update']).catch((error) => this.logger.error(error));
             }
 
             if (events['creds.update']) {
