@@ -32,6 +32,8 @@ import FormData from 'form-data';
 import mimeTypes from 'mime-types';
 import { join } from 'path';
 
+import { buildCloudApiStatusUpdate, getCloudApiStatusAction } from './cloud-api-status';
+
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
     public readonly configService: ConfigService,
@@ -848,11 +850,17 @@ export class BusinessStartupService extends ChannelStartupService {
       }
       if (received.statuses) {
         for await (const item of received.statuses) {
+          const action = getCloudApiStatusAction(item);
+          if (!action) {
+            this.logger.verbose('Ignoring webhook status without a valid id, status, or deletion signal');
+            continue;
+          }
+
           const remoteId = item?.recipient_id ?? this.phoneNumber;
           if (!remoteId) continue;
 
           const key: any = {
-            id: item.id,
+            id: action.id,
             remoteJid: createJid(remoteId),
             fromMe: this.isCloudApiStatusFromMe(item, received),
           };
@@ -870,9 +878,7 @@ export class BusinessStartupService extends ChannelStartupService {
               },
             });
 
-            if (!findMessage) {
-              return;
-            }
+            if (!findMessage) continue;
 
             const findMessageKey: any = findMessage?.key ?? {};
             if (findMessageKey?.remoteJid) {
@@ -882,7 +888,7 @@ export class BusinessStartupService extends ChannelStartupService {
               key.fromMe = findMessageKey.fromMe;
             }
 
-            if (item.message === null && item.status === undefined) {
+            if (action.type === 'delete') {
               this.sendDataWebhook(Events.MESSAGES_DELETE, key);
 
               const message: any = {
@@ -910,24 +916,17 @@ export class BusinessStartupService extends ChannelStartupService {
               return;
             }
 
-            const message: any = {
-              messageId: findMessage.id,
-              keyId: key.id,
-              remoteJid: key.remoteJid,
-              fromMe: key.fromMe,
-              participant: key?.remoteJid,
-              status: item.status.toUpperCase(),
-              instanceId: this.instanceId,
-            };
+            const update = buildCloudApiStatusUpdate(action, findMessage.id, key, this.instanceId);
+            if (!update) continue;
 
-            this.sendDataWebhook(Events.MESSAGES_UPDATE, message);
+            this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event);
 
             await this.prismaRepository.messageUpdate.create({
-              data: message,
+              data: update.data,
             });
 
             if (findMessage.webhookUrl) {
-              await axios.post(findMessage.webhookUrl, message);
+              await axios.post(findMessage.webhookUrl, update.data);
             }
           }
         }
