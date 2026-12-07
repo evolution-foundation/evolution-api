@@ -937,6 +937,23 @@ export class BaileysStartupService extends ChannelStartupService {
           if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS)
             await this.prismaRepository.contact.createMany({ data: contactsRaw, skipDuplicates: true });
 
+          // createMany with skipDuplicates drops the address-book name of an existing contact, and
+          // Baileys sends the same contact with lid and phoneNumber: store the name on every JID.
+          if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS) {
+            for (const contact of contacts) {
+              const name = contact?.name || contact?.verifiedName;
+              if (!name) continue;
+              const c = contact as Contact & { lid?: string; phoneNumber?: string };
+              for (const jid of new Set([c.id, c.lid, c.phoneNumber].filter(Boolean))) {
+                await this.prismaRepository.contact.upsert({
+                  where: { remoteJid_instanceId: { remoteJid: jid, instanceId: this.instanceId } },
+                  create: { remoteJid: jid, pushName: name, instanceId: this.instanceId },
+                  update: { pushName: name },
+                });
+              }
+            }
+          }
+
           const usersContacts = contactsRaw.filter((c) => c.remoteJid.includes('@s.whatsapp'));
           if (usersContacts) {
             await saveOnWhatsappCache(usersContacts.map((c) => ({ remoteJid: c.remoteJid })));
@@ -1690,12 +1707,13 @@ export class BaileysStartupService extends ChannelStartupService {
 
           const contactRaw: {
             remoteJid: string;
-            pushName: string;
+            pushName?: string;
             profilePicUrl?: string;
             instanceId: string;
           } = {
             remoteJid: received.key.remoteJid,
-            pushName: received.key.fromMe ? '' : received.key.fromMe == null ? '' : received.pushName,
+            // fromMe carries the instance owner's name; writing '' here wiped the contact's saved name
+            pushName: received.key.fromMe || received.key.fromMe == null ? undefined : received.pushName || undefined,
             profilePicUrl: (await this.profilePicture(received.key.remoteJid)).profilePictureUrl,
             instanceId: this.instanceId,
           };
