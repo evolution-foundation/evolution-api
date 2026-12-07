@@ -15,6 +15,10 @@ class Postgres {
     } else {
       this.pool = new Pool({
         connectionString,
+        // Chatwoot's timestamp columns have no time zone and are read as UTC, so
+        // NOW() and to_timestamp() must not follow the server's own time zone.
+        // An `options` parameter in the connection URI still takes precedence.
+        options: '-c timezone=UTC',
         ssl: {
           rejectUnauthorized: false,
         },
