@@ -129,6 +129,7 @@ import makeWASocket, {
   Product,
   proto,
   UserFacingSocketConfig,
+  WACallEvent,
   WAMediaUpload,
   WAMessage,
   WAMessageKey,
@@ -2106,6 +2107,18 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  /**
+   * Where to send the msgCall reply. A caller reached by LID is answered on their
+   * phone number when it is known (sent with the offer, or mapped), otherwise on
+   * the LID itself: a caller who has never messaged this number has no mapping yet.
+   */
+  private async callReplyJid(call: WACallEvent): Promise<string> {
+    if (!call.from.endsWith('@lid')) {
+      return call.from;
+    }
+    return call.callerPn || (await this.client.signalRepository.lidMapping.getPNForLID(call.from)) || call.from;
+  }
+
   private eventHandler() {
     this.client.ev.process(async (events) => {
       this.eventProcessingQueue = this.eventProcessingQueue.then(async () => {
@@ -2122,12 +2135,14 @@ export class BaileysStartupService extends ChannelStartupService {
               }
 
               if (settings?.msgCall?.trim().length > 0 && call.status == 'offer') {
-                if (call.from.endsWith('@lid')) {
-                  call.from = await this.client.signalRepository.lidMapping.getPNForLID(call.from as string);
-                }
-                const msg = await this.client.sendMessage(call.from, { text: settings.msgCall });
+                // A failed reply must not drop the CALL webhook below or the rest of this batch.
+                try {
+                  const msg = await this.client.sendMessage(await this.callReplyJid(call), { text: settings.msgCall });
 
-                this.client.ev.emit('messages.upsert', { messages: [msg], type: 'notify' });
+                  this.client.ev.emit('messages.upsert', { messages: [msg], type: 'notify' });
+                } catch (error) {
+                  this.logger.warn(`msgCall not sent for call ${call.id}: ${error?.message ?? error}`);
+                }
               }
 
               this.sendDataWebhook(Events.CALL, call);
