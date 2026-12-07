@@ -15,13 +15,19 @@ class Postgres {
     } else {
       this.pool = new Pool({
         connectionString,
-        // Chatwoot's timestamp columns have no time zone and are read as UTC, so
-        // NOW() and to_timestamp() must not follow the server's own time zone.
-        // An `options` parameter in the connection URI still takes precedence.
-        options: '-c timezone=UTC',
         ssl: {
           rejectUnauthorized: false,
         },
+      });
+
+      // Chatwoot's timestamp columns have no time zone and are read as UTC, so
+      // NOW() and to_timestamp() must not follow the server's own time zone. Set
+      // on every new connection, as Rails does, so an `options` parameter in the
+      // connection URI cannot leave it out; pg runs it before any pooled query.
+      this.pool.on('connect', (client) => {
+        client.query("SET TIME ZONE 'UTC'").catch((e) => {
+          this.logger.error('could not set the Chatwoot session time zone to UTC: ' + e);
+        });
       });
 
       this.pool.on('error', () => {
