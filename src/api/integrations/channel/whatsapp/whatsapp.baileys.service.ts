@@ -2110,13 +2110,18 @@ export class BaileysStartupService extends ChannelStartupService {
   /**
    * Where to send the msgCall reply. A caller reached by LID is answered on their
    * phone number when it is known (sent with the offer, or mapped), otherwise on
-   * the LID itself: a caller who has never messaged this number has no mapping yet.
+   * the LID itself: a caller who has never messaged this number has no mapping yet,
+   * and a failed lookup is treated the same way.
    */
   private async callReplyJid(call: WACallEvent): Promise<string> {
     if (!call.from.endsWith('@lid')) {
       return call.from;
     }
-    return call.callerPn || (await this.client.signalRepository.lidMapping.getPNForLID(call.from)) || call.from;
+    if (call.callerPn) {
+      return call.callerPn;
+    }
+    const mapped = await this.client.signalRepository.lidMapping.getPNForLID(call.from).catch(() => null);
+    return mapped || call.from;
   }
 
   private eventHandler() {
