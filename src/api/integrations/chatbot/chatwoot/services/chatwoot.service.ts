@@ -347,7 +347,9 @@ export class ChatwootService {
         return null;
       }
 
-      const findContact = await this.findContact(instance, phoneNumber);
+      const findContact = jid?.endsWith('@lid')
+        ? await this.findContactByIdentifier(instance, jid)
+        : await this.findContact(instance, phoneNumber);
 
       const contactId = findContact?.id;
 
@@ -444,20 +446,26 @@ export class ChatwootService {
 
     // ChatwootClient has no generic get/post, so go through the SDK's search and
     // the filter endpoint, as findContact does. Search matches partially (name,
-    // phone, email, identifier), so only an exact identifier match counts.
+    // phone, email, identifier), so only an exact identifier match counts. The
+    // provider is read once: this service is shared by every instance, and
+    // this.provider can change during the awaits below.
+    const { accountId } = this.provider;
+    const config = this.getClientCwConfig();
+
     try {
-      const searched = (await client.contacts.search({
-        accountId: this.provider.accountId,
-        q: identifier,
-      })) as any;
+      const searched = (await client.contacts.search({ accountId, q: identifier })) as any;
       const found = searched?.payload?.find((contact) => contact.identifier === identifier);
       if (found) {
         return found;
       }
+    } catch (error) {
+      this.logger.error(`Error searching contact by identifier: ${error}`);
+    }
 
-      const filtered = (await chatwootRequest(this.getClientCwConfig(), {
+    try {
+      const filtered = (await chatwootRequest(config, {
         method: 'POST',
-        url: `/api/v1/accounts/${this.provider.accountId}/contacts/filter`,
+        url: `/api/v1/accounts/${accountId}/contacts/filter`,
         body: {
           payload: [
             {
@@ -473,7 +481,7 @@ export class ChatwootService {
         return filtered.payload[0];
       }
     } catch (error) {
-      this.logger.error(`Error searching contact by identifier: ${error}`);
+      this.logger.error(`Error filtering contact by identifier: ${error}`);
     }
 
     return null;
@@ -661,6 +669,10 @@ export class ChatwootService {
       }
     }
 
+    // A LID that could not be resolved is not a phone number: such a contact is
+    // looked up by identifier only, never by phone.
+    const unresolvedLid = phoneNumber.endsWith('@lid');
+
     // Usa phoneNumber como base para cache (não o LID)
     const cacheKey = `${instance.instanceName}:createConversation-${phoneNumber}`;
     const lockKey = `${instance.instanceName}:lock:createConversation-${phoneNumber}`;
@@ -670,8 +682,21 @@ export class ChatwootService {
 
     try {
       // Processa atualização de contatos já criados @lid
-      if (phoneNumber && remoteJid && !isGroup) {
+      if (phoneNumber && remoteJid && !isGroup && !unresolvedLid) {
         const contact = await this.findContact(instance, phoneNumber.split('@')[0]);
+
+        // A contact created while only the LID was known has no phone number;
+        // give it the phone number now instead of creating a second contact.
+        if (!contact && remoteJid.endsWith('@lid')) {
+          const lidContact = await this.findContactByIdentifier(instance, remoteJid);
+          if (lidContact) {
+            await this.updateContact(instance, lidContact.id, {
+              identifier: phoneNumber,
+              phone_number: `+${phoneNumber.split('@')[0]}`,
+            });
+          }
+        }
+
         if (contact && contact.identifier !== remoteJid) {
           this.logger.verbose(
             `Identifier needs update: (contact.identifier: ${contact.identifier}, phoneNumber: ${phoneNumber}, body.key.remoteJidAlt: ${remoteJid}`,
@@ -798,7 +823,9 @@ export class ChatwootService {
         this.logger.verbose(`Contact profile picture URL: ${JSON.stringify(picture_url)}`);
 
         this.logger.verbose(`Searching contact for: ${chatId}`);
-        let contact = await this.findContact(instance, chatId);
+        let contact = unresolvedLid
+          ? await this.findContactByIdentifier(instance, phoneNumber)
+          : await this.findContact(instance, chatId);
 
         if (contact) {
           this.logger.verbose(`Found contact: ID:${contact.id} - Name:${contact.name}`);
