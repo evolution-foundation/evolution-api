@@ -5182,13 +5182,13 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (messageRaw.message.extendedTextMessage) {
-      // A quoted reply carries its stanzaId, participant and quotedMessage here;
-      // keep them in the top-level contextInfo, which is gone with the flattening.
-      if (messageRaw.message.extendedTextMessage.contextInfo) {
-        messageRaw.contextInfo = {
-          ...messageRaw.contextInfo,
-          ...messageRaw.message.extendedTextMessage.contextInfo,
-        };
+      // A quoted reply carries its stanzaId and quotedMessage here; keep them in the
+      // top-level contextInfo, which is gone with the flattening. Only those two:
+      // its participant is the quoted author, which readers of the top-level
+      // contextInfo take as this message's author.
+      const { stanzaId, quotedMessage } = messageRaw.message.extendedTextMessage.contextInfo ?? {};
+      if (stanzaId) {
+        messageRaw.contextInfo = { ...messageRaw.contextInfo, stanzaId, quotedMessage };
       }
       messageRaw.messageType = 'conversation';
       messageRaw.message.conversation = messageRaw.message.extendedTextMessage.text;
