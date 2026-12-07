@@ -324,7 +324,8 @@ export class ChatwootService {
           avatar_url: avatar_url,
         };
 
-        if ((jid && jid.includes('@')) || !jid) {
+        // A LID is not a phone number: such a contact is known by its identifier only.
+        if (((jid && jid.includes('@')) || !jid) && !jid?.endsWith('@lid')) {
           data['phone_number'] = `+${phoneNumber}`;
         }
       } else {
@@ -441,42 +442,38 @@ export class ChatwootService {
       return null;
     }
 
-    // Direct search by query (q) - most common way to search by identifier/email/phone
-    const contact = (await (client as any).get('contacts/search', {
-      params: {
+    // ChatwootClient has no generic get/post, so go through the SDK's search and
+    // the filter endpoint, as findContact does. Search matches partially (name,
+    // phone, email, identifier), so only an exact identifier match counts.
+    try {
+      const searched = (await client.contacts.search({
+        accountId: this.provider.accountId,
         q: identifier,
-        sort: 'name',
-      },
-    })) as any;
+      })) as any;
+      const found = searched?.payload?.find((contact) => contact.identifier === identifier);
+      if (found) {
+        return found;
+      }
 
-    if (contact && contact.data && contact.data.payload && contact.data.payload.length > 0) {
-      return contact.data.payload[0];
-    }
-
-    // Fallback for older API versions or different response structures
-    if (contact && contact.payload && contact.payload.length > 0) {
-      return contact.payload[0];
-    }
-
-    // Try search by attribute
-    const contactByAttr = (await (client as any).post('contacts/filter', {
-      payload: [
-        {
-          attribute_key: 'identifier',
-          filter_operator: 'equal_to',
-          values: [identifier],
-          query_operator: null,
+      const filtered = (await chatwootRequest(this.getClientCwConfig(), {
+        method: 'POST',
+        url: `/api/v1/accounts/${this.provider.accountId}/contacts/filter`,
+        body: {
+          payload: [
+            {
+              attribute_key: 'identifier',
+              filter_operator: 'equal_to',
+              values: [identifier],
+              query_operator: null,
+            },
+          ],
         },
-      ],
-    })) as any;
-
-    if (contactByAttr && contactByAttr.payload && contactByAttr.payload.length > 0) {
-      return contactByAttr.payload[0];
-    }
-
-    // Check inside data property if using axios interceptors wrapper
-    if (contactByAttr && contactByAttr.data && contactByAttr.data.payload && contactByAttr.data.payload.length > 0) {
-      return contactByAttr.data.payload[0];
+      })) as any;
+      if (filtered?.payload?.length > 0) {
+        return filtered.payload[0];
+      }
+    } catch (error) {
+      this.logger.error(`Error searching contact by identifier: ${error}`);
     }
 
     return null;
@@ -639,7 +636,9 @@ export class ChatwootService {
   public async createConversation(instance: InstanceDto, body: any) {
     const isLid = body.key.addressingMode === 'lid';
     const isGroup = body.key.remoteJid.endsWith('@g.us');
-    let phoneNumber = isLid && !isGroup ? body.key.remoteJidAlt : body.key.remoteJid;
+    // remoteJidAlt is missing when WhatsApp did not send the phone number with a
+    // LID message; keep the LID rather than undefined until it can be resolved.
+    let phoneNumber = isLid && !isGroup ? body.key.remoteJidAlt || body.key.remoteJid : body.key.remoteJid;
     const { remoteJid } = body.key;
 
     // CORREÇÃO LID: Resolve LID para número normal antes de processar
