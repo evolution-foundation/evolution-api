@@ -1337,9 +1337,14 @@ export class BaileysStartupService extends ChannelStartupService {
               // the message unrecoverable (see issue #2672). If the new content
               // is missing, keep the original row untouched and only flag it
               // as EDITED.
+              //
+              // `getContentType` is the same guard the rest of this file uses: it
+              // only reports a key that actually carries a message (`conversation`
+              // or one of the `*Message` fields), so metadata-only payloads such as
+              // `{ messageContextInfo: {} }` from a truncated edit do not count as
+              // content and cannot overwrite the original message.
               const editedContent = editedMessage.editedMessage as any;
-              const hasEditedContent =
-                editedContent != null && (typeof editedContent !== 'object' || Object.keys(editedContent).length > 0);
+              const hasEditedContent = !!getContentType(editedContent);
 
               await this.prismaRepository.message.update({
                 where: { id: (oldMessage as any).id },
