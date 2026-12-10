@@ -17,7 +17,7 @@ jobs:
     - name: Install Node
       uses: actions/setup-node@v5
       with:
-        node-version: 20.x
+        node-version: 24.x
         cache: npm
 
     - name: Install packages
@@ -71,7 +71,7 @@ jobs:
     - name: Install Node
       uses: actions/setup-node@v5
       with:
-        node-version: 20.x
+        node-version: 24.x
         cache: npm
 
     - name: Install packages
