@@ -3,60 +3,86 @@
 import '@api/routes/index.router';
 import { RouterBroker } from '@api/abstract/abstract.router';
 import { InstanceDto } from '@api/dto/instance.dto';
-import { describe, expect, it } from 'vitest';
+import express, { Router } from 'express';
+import { Server } from 'http';
+import { AddressInfo } from 'net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-class TestRouter extends RouterBroker {}
+// Mounts routers the way routes/index.router does, so dataValidate sees real baseUrl, path and originalUrl.
+class EchoRouter extends RouterBroker {
+  public readonly router: Router = Router();
 
-type FakeRequestInit = {
-  path: string;
-  params?: Record<string, string>;
-  query?: Record<string, string>;
-  body?: Record<string, unknown>;
-};
-
-// Simulates the parts of an Express request that dataValidate reads.
-function fakeRequest({ path, params = {}, query = {}, body }: FakeRequestInit) {
-  // Raw query string, as clients send it: slashes are not percent-encoded, so originalUrl keeps them.
-  const search = Object.entries(query).map(([key, value]) => `${key}=${value}`).join('&');
-  return {
-    params,
-    query,
-    body,
-    path,
-    originalUrl: search ? `${path}?${search}` : path,
-  } as any;
+  constructor(routes: { method: 'get' | 'post'; path: string }[]) {
+    super();
+    for (const { method, path } of routes) {
+      this.router[method](path, async (req, res) => {
+        const instance = await this.dataValidate<InstanceDto>({
+          request: req,
+          schema: null,
+          ClassRef: InstanceDto,
+          execute: async (received) => ({ ...received }),
+        });
+        res.json(instance);
+      });
+    }
+  }
 }
 
-// Runs dataValidate with no schema and returns the instance the execute() callback received.
-async function resolveInstance(request: any): Promise<InstanceDto> {
-  const router = new TestRouter();
-  let received: InstanceDto | undefined;
-  await router.dataValidate<InstanceDto>({
-    request,
-    schema: null,
-    ClassRef: InstanceDto,
-    execute: async (instance) => {
-      received = { ...instance };
-      return null;
-    },
+let server: Server;
+let baseUrl: string;
+
+beforeAll(async () => {
+  const echo = (routes: { method: 'get' | 'post'; path: string }[]) => new EchoRouter(routes);
+  const instanceRoutes = echo([
+    { method: 'post', path: '/create' },
+    { method: 'get', path: '/fetchInstances' },
+  ]);
+  const chatRoutes = echo([{ method: 'post', path: instanceRoutes.routerPath('findMessages') }]);
+  const messageRoutes = echo([{ method: 'post', path: instanceRoutes.routerPath('sendText') }]);
+
+  const app = express();
+  app.use(express.json());
+  app.use('/instance', instanceRoutes.router);
+  app.use('/chat', chatRoutes.router);
+  app.use('/message', messageRoutes.router);
+
+  server = await new Promise<Server>((resolve) => {
+    const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
   });
-  return received;
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+// Sends the path and query string as written, without percent-encoding the slashes in the query.
+async function call(method: 'GET' | 'POST', pathAndQuery: string, body?: Record<string, unknown>): Promise<InstanceDto> {
+  const response = await fetch(`${baseUrl}${pathAndQuery}`, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  expect(response.status).toBe(200);
+  return (await response.json()) as InstanceDto;
 }
 
 describe('RouterBroker.dataValidate instanceName input', () => {
   describe('POST /instance/create (no :instanceName in path)', () => {
     it('keeps the instanceName sent in the body', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({ path: '/instance/create', body: { instanceName: 'new-instance' } }),
-      );
+      const instance = await call('POST', '/instance/create', { instanceName: 'new-instance' });
+
+      expect(instance.instanceName).toBe('new-instance');
+    });
+
+    it('keeps the instanceName with a trailing slash in the path', async () => {
+      const instance = await call('POST', '/instance/create/', { instanceName: 'new-instance' });
 
       expect(instance.instanceName).toBe('new-instance');
     });
 
     it('still drops a caller-supplied instanceId', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({ path: '/instance/create', body: { instanceName: 'new-instance', instanceId: 'attacker-id' } }),
-      );
+      const instance = await call('POST', '/instance/create', { instanceName: 'new-instance', instanceId: 'attacker-id' });
 
       expect(instance.instanceId).toBeUndefined();
     });
@@ -64,9 +90,7 @@ describe('RouterBroker.dataValidate instanceName input', () => {
 
   describe('GET /instance/fetchInstances (no :instanceName in path)', () => {
     it('keeps the instanceName filter sent in the query string', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({ path: '/instance/fetchInstances', query: { instanceName: 'wanted' } }),
-      );
+      const instance = await call('GET', '/instance/fetchInstances?instanceName=wanted');
 
       expect(instance.instanceName).toBe('wanted');
     });
@@ -74,50 +98,30 @@ describe('RouterBroker.dataValidate instanceName input', () => {
 
   describe('routes with :instanceName in path (cross-instance bypass from #2549)', () => {
     it('does not let a query instanceName replace the authenticated instance', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({
-          path: '/chat/findMessages/my-instance',
-          params: { instanceName: 'my-instance' },
-          query: { instanceName: 'victim-instance' },
-          body: {},
-        }),
-      );
+      const instance = await call('POST', '/chat/findMessages/my-instance?instanceName=victim-instance', {});
 
       expect(instance.instanceName).toBe('my-instance');
     });
 
     it('does not let a body instanceName replace the authenticated instance', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({
-          path: '/message/sendText/my-instance',
-          params: { instanceName: 'my-instance' },
-          body: { instanceName: 'victim-instance' },
-        }),
-      );
+      const instance = await call('POST', '/message/sendText/my-instance', { instanceName: 'victim-instance' });
 
       expect(instance.instanceName).toBe('my-instance');
     });
 
     it('does not let a body instanceName replace the authenticated instance when the URL merely mentions /instance/create', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({
-          path: '/chat/findMessages/my-instance',
-          params: { instanceName: 'my-instance' },
-          query: { ref: '/instance/create' },
-          body: { instanceName: 'victim-instance' },
-        }),
-      );
+      const instance = await call('POST', '/message/sendText/my-instance?ref=/instance/create', {
+        instanceName: 'victim-instance',
+      });
 
       expect(instance.instanceName).toBe('my-instance');
     });
 
     it('does not let a query instanceName replace the authenticated instance when the URL merely mentions /instance/fetchInstances', async () => {
-      const instance = await resolveInstance(
-        fakeRequest({
-          path: '/chat/findMessages/my-instance',
-          params: { instanceName: 'my-instance' },
-          query: { instanceName: 'victim-instance', ref: '/instance/fetchInstances' },
-        }),
+      const instance = await call(
+        'POST',
+        '/chat/findMessages/my-instance?instanceName=victim-instance&ref=/instance/fetchInstances',
+        {},
       );
 
       expect(instance.instanceName).toBe('my-instance');
