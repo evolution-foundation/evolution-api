@@ -10,6 +10,7 @@
     "start:prod": "node --network-family-autoselection-attempt-timeout=1000 dist/main.js",
     "dev:server": "tsx watch ./src/main.ts",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "lint": "eslint --fix src",
     "lint:check": "eslint src",
     "commit": "cz",
