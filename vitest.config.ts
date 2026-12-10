@@ -1,11 +1,13 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 const root = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
   test: {
     include: ['test/**/*.test.ts'],
+    // Integration tests boot the built API and need Postgres and Redis: see vitest.integration.config.ts.
+    exclude: [...configDefaults.exclude, 'test/integration/**'],
     environment: 'node',
   },
   resolve: {
