@@ -82,6 +82,9 @@ jobs:
 
     - name: Build API
       run: npm run build
+      env:
+        # Same heap as the Dockerfile build: the minified tsup bundle can exceed the default limit.
+        NODE_OPTIONS: --max-old-space-size=4096
 
     - name: Run integration tests
       run: npm run test:integration

@@ -19,7 +19,7 @@ jobs:
     - name: Install Node
       uses: actions/setup-node@v5
       with:
-        node-version: 20.x
+        node-version: 24.x
 
     - name: Cache node modules
       uses: actions/cache@v4
@@ -46,3 +46,6 @@ jobs:
 
     - name: Check build
       run: npm run build
+      env:
+        # Same heap as the Dockerfile build: the minified tsup bundle can exceed the default limit.
+        NODE_OPTIONS: --max-old-space-size=4096
