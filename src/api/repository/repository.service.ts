@@ -11,6 +11,15 @@ export class Query<T> {
   offset?: number;
 }
 
+// The Postgres driver adapter ignores the `schema` query parameter that `prisma migrate` honors, so it is passed explicitly.
+export function postgresSchemaFrom(connectionString: string): string | undefined {
+  try {
+    return new URL(connectionString).searchParams.get('schema') || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Prisma 7 exige driver adapter. Seleciona o adapter conforme DATABASE_PROVIDER.
 function createPrismaAdapter(connectionString: string) {
   const provider = process.env.DATABASE_PROVIDER ?? 'postgresql';
@@ -18,7 +27,8 @@ function createPrismaAdapter(connectionString: string) {
     return new PrismaMariaDb(connectionString);
   }
   // postgresql e psql_bouncer usam o adapter do Postgres
-  return new PrismaPg(connectionString);
+  const schema = postgresSchemaFrom(connectionString);
+  return new PrismaPg(connectionString, schema ? { schema } : undefined);
 }
 
 export class PrismaRepository extends PrismaClient {
