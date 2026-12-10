@@ -1330,10 +1330,21 @@ export class BaileysStartupService extends ChannelStartupService {
                 ? Math.floor(received?.messageTimestamp.toNumber())
                 : Math.floor(received?.messageTimestamp as number);
 
+              // Editing messages from newer clients can arrive without payload
+              // (e.g. secretEncryptedMessage envelopes that this device cannot
+              // decrypt, or truncated protocol payloads). persisting exactly
+              // `null` here erases the original content of the row and leaves
+              // the message unrecoverable (see issue #2672). If the new content
+              // is missing, keep the original row untouched and only flag it
+              // as EDITED.
+              const editedContent = editedMessage.editedMessage as any;
+              const hasEditedContent =
+                editedContent != null && (typeof editedContent !== 'object' || Object.keys(editedContent).length > 0);
+
               await this.prismaRepository.message.update({
                 where: { id: (oldMessage as any).id },
                 data: {
-                  message: editedMessage.editedMessage as any,
+                  ...(hasEditedContent ? { message: editedContent } : {}),
                   messageTimestamp: editedMessageTimestamp,
                   status: 'EDITED',
                 },
