@@ -87,6 +87,7 @@ import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
+import { ReconnectConfig, ReconnectPolicy } from '@utils/reconnectPolicy';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
 import useMultiFileAuthStatePrisma from '@utils/use-multi-file-auth-state-prisma';
@@ -264,6 +265,9 @@ export class BaileysStartupService extends ChannelStartupService {
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
   private _lastStream515At = 0;
+  private readonly reconnectPolicy = new ReconnectPolicy(this.configService.get<ReconnectConfig>('CONFIG_RECONNECT'));
+  private reconnectTimer?: { socket: WASocket; timeout: ReturnType<typeof setTimeout> };
+  private lastRetryCloseSocket?: WASocket;
 
   // Cumulative history sync counters (reset on new sync or completion)
   private historySyncMessageCount = 0;
@@ -388,18 +392,20 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
+  private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>, socket: WASocket) {
     // Enhanced logging for connection updates
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
-    this.logger.info({
-      message: 'Connection update received',
-      connection,
-      hasQr: !!qr,
-      statusCode,
-      instanceName: this.instance.name,
-      isDeleting: this.isDeleting,
-      endSession: this.endSession,
-    });
+    if (connection !== 'close') {
+      this.logger.info({
+        message: 'Connection update received',
+        connection,
+        hasQr: !!qr,
+        statusCode,
+        instanceName: this.instance.name,
+        isDeleting: this.isDeleting,
+        endSession: this.endSession,
+      });
+    }
 
     if (qr) {
       if (this.instance.qrcode.count === this.configService.get<QrCode>('QRCODE').LIMIT) {
@@ -485,10 +491,14 @@ export class BaileysStartupService extends ChannelStartupService {
       });
     }
 
+    if (socket === this.client && (connection === 'close' || connection === 'connecting')) {
+      this.reconnectPolicy.disconnected();
+    }
+
     if (connection) {
       this.stateConnection = {
         state: connection,
-        statusReason: (lastDisconnect?.error as Boom)?.output?.statusCode ?? 200,
+        statusReason: statusCode ?? 200,
       };
     }
 
@@ -499,7 +509,6 @@ export class BaileysStartupService extends ChannelStartupService {
         return;
       }
 
-      const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
       // 408 = request timeout — added per #2501 to avoid reconnect loops on
       // transient network drops where the server returned a 408 in the close.
       const codesToNotReconnect = [DisconnectReason.loggedOut, DisconnectReason.forbidden, 402, 406, 408];
@@ -520,20 +529,57 @@ export class BaileysStartupService extends ChannelStartupService {
       const shouldReconnect =
         !codesToNotReconnect.includes(statusCode) || (statusCode === DisconnectReason.loggedOut && recentStream515);
 
-      this.logger.info({
-        message: 'Connection closed, evaluating reconnection',
-        statusCode,
-        shouldReconnect,
-        instanceName: this.instance.name,
-      });
-
       if (shouldReconnect) {
-        // Add 3 second delay before reconnection to prevent rapid reconnection loops
-        this.logger.info('Reconnecting in 3 seconds...');
-        setTimeout(async () => {
-          await this.connectToWhatsapp(this.phoneNumber);
-        }, 3000);
+        if (socket !== this.client || this.lastRetryCloseSocket === socket) return;
+
+        this.lastRetryCloseSocket = socket;
+        this.cancelReconnect();
+        const decision = this.reconnectPolicy.retry();
+        if (decision.kind === 'circuitOpen') {
+          if (decision.newlyOpened) {
+            this.logger.warn({
+              message: 'Reconnect circuit opened',
+              instanceName: this.instance.name,
+              statusCode,
+              drops: decision.drops,
+            });
+            this.sendDataWebhook(Events.CONNECTION_UPDATE, {
+              instance: this.instance.name,
+              ...this.stateConnection,
+              circuitOpen: true,
+            });
+          }
+          return;
+        }
+
+        if (decision.kind === 'attemptLimit') {
+          this.logger.warn({
+            message: 'Reconnect attempt limit reached',
+            instanceName: this.instance.name,
+            statusCode,
+            attempts: decision.attempts,
+          });
+          return;
+        }
+
+        this.logger.info({
+          message: 'Scheduling reconnect',
+          instanceName: this.instance.name,
+          statusCode,
+          attempt: decision.attempt,
+          delayMs: decision.delayMs,
+        });
+        const timeout = setTimeout(() => {
+          this.reconnectTimer = undefined;
+          if (socket !== this.client || this.isDeleting || this.endSession) return;
+
+          void this.connectToWhatsapp(this.phoneNumber).catch(() => {
+            this.logger.warn({ message: 'Scheduled reconnect failed', instanceName: this.instance.name });
+          });
+        }, decision.delayMs);
+        this.reconnectTimer = { socket, timeout };
       } else {
+        if (this.reconnectTimer?.socket === socket) this.cancelReconnect();
         this.logger.info(`Skipping reconnection for status code ${statusCode} (code is in codesToNotReconnect list)`);
         this.sendDataWebhook(Events.STATUS_INSTANCE, {
           instance: this.instance.name,
@@ -573,6 +619,11 @@ export class BaileysStartupService extends ChannelStartupService {
       if (!this.client?.user?.id) {
         this.logger.warn('connectionUpdate: connection open but client.user is undefined, skipping');
         return;
+      }
+      if (socket === this.client) {
+        this.cancelReconnect();
+        this.lastRetryCloseSocket = undefined;
+        this.reconnectPolicy.opened();
       }
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       try {
@@ -2106,8 +2157,25 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  private cancelReconnect() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer.timeout);
+      this.reconnectTimer = undefined;
+    }
+  }
+
   private eventHandler() {
-    this.client.ev.process(async (events) => {
+    const socket = this.client;
+    socket.ev.process(async (events) => {
+      const update = events['connection.update'];
+      if (update?.connection === 'close') {
+        this.logger.info({
+          message: 'Connection closed',
+          statusCode: (update.lastDisconnect?.error as Boom)?.output?.statusCode ?? null,
+          instanceName: this.instance.name,
+        });
+      }
+
       this.eventProcessingQueue = this.eventProcessingQueue.then(async () => {
         try {
           if (!this.endSession) {
@@ -2133,8 +2201,8 @@ export class BaileysStartupService extends ChannelStartupService {
               this.sendDataWebhook(Events.CALL, call);
             }
 
-            if (events['connection.update']) {
-              this.connectionUpdate(events['connection.update']);
+            if (update) {
+              this.connectionUpdate(update, socket);
             }
 
             if (events['creds.update']) {
