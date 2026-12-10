@@ -9,7 +9,8 @@
     "start": "tsx ./src/main.ts",
     "start:prod": "node --network-family-autoselection-attempt-timeout=1000 dist/main.js",
     "dev:server": "tsx watch ./src/main.ts",
-    "test": "tsx watch ./test/all.test.ts",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
     "lint": "eslint --fix src",
     "lint:check": "eslint src",
     "commit": "cz",
@@ -160,6 +161,7 @@
     "tsconfig-paths": "^4.2.0",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.60.1"
+    "typescript-eslint": "^8.60.1",
+    "vitest": "3.2.4"
   }
 }

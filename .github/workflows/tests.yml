@@ -1,0 +1,87 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [ main, develop ]
+  push:
+    branches: [ main, develop ]
+
+jobs:
+  test-unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Install Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: 24.x
+        cache: npm
+
+    - name: Install packages
+      run: npm ci
+
+    - name: Generate Prisma client
+      run: npm run db:generate
+      env:
+        DATABASE_PROVIDER: postgresql
+        DATABASE_CONNECTION_URI: postgresql://user:pass@localhost:5432/evolution?schema=public
+
+    - name: Run unit and contract tests
+      run: npm test
+
+  test-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: evo
+          POSTGRES_PASSWORD: evo
+          POSTGRES_DB: evolution
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U evo -d evolution"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evo:evo@localhost:5432/evolution?schema=public
+      CACHE_REDIS_URI: redis://localhost:6379
+
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Install Node
+      uses: actions/setup-node@v5
+      with:
+        node-version: 24.x
+        cache: npm
+
+    - name: Install packages
+      run: npm ci
+
+    - name: Generate Prisma client
+      run: npm run db:generate
+
+    - name: Build API
+      run: npm run build
+
+    - name: Run integration tests
+      run: npm run test:integration
