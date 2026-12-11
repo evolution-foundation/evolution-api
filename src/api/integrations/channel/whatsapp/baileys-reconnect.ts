@@ -15,15 +15,20 @@ const MAX_DELAY_MS = 60_000;
 /**
  * Delay before reconnecting after a close, or `false` to stay closed. `attempt` counts the
  * reconnects since the connection last opened, starting at 1. A `loggedOut` right after a
- * `restartRequired` (515) stream error is part of the restart and reconnects.
+ * `restartRequired` (515) stream error is part of the restart and reconnects. Before pairing,
+ * 408 means the QR codes ran out, so the instance stays closed.
  */
 export function reconnectDelayMs(
   statusCode: number | undefined,
   attempt: number,
   afterRestartRequired: boolean,
+  isLoggedIn: boolean,
 ): number | false {
   const restartLogout = statusCode === DisconnectReason.loggedOut && afterRestartRequired;
   if (NO_RECONNECT.has(statusCode) && !restartLogout) {
+    return false;
+  }
+  if (statusCode === DisconnectReason.timedOut && !isLoggedIn) {
     return false;
   }
 

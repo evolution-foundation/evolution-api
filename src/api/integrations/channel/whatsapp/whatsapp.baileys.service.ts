@@ -266,6 +266,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private eventProcessingQueue: Promise<void> = Promise.resolve();
   private _lastStream515At = 0;
   private reconnectAttempts = 0;
+  private reconnectTimer: NodeJS.Timeout | undefined;
 
   // Cumulative history sync counters (reset on new sync or completion)
   private historySyncMessageCount = 0;
@@ -518,7 +519,8 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       const recentStream515 = Date.now() - this._lastStream515At < BaileysStartupService.STREAM_515_RECONNECT_GRACE_MS;
-      const delayMs = reconnectDelayMs(statusCode, this.reconnectAttempts + 1, recentStream515);
+      const isLoggedIn = !!this.instance.authState?.state?.creds?.me?.id;
+      const delayMs = reconnectDelayMs(statusCode, this.reconnectAttempts + 1, recentStream515, isLoggedIn);
 
       this.logger.info({
         message: 'Connection closed, evaluating reconnection',
@@ -530,7 +532,10 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (delayMs !== false) {
         this.reconnectAttempts++;
-        setTimeout(async () => {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = setTimeout(async () => {
+          this.reconnectTimer = undefined;
+          if (this.isDeleting || this.endSession) return;
           await this.connectToWhatsapp(this.phoneNumber);
         }, delayMs);
       } else {
@@ -570,11 +575,11 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (connection === 'open') {
+      this.reconnectAttempts = 0;
       if (!this.client?.user?.id) {
         this.logger.warn('connectionUpdate: connection open but client.user is undefined, skipping');
         return;
       }
-      this.reconnectAttempts = 0;
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       try {
         const profilePic = await this.profilePicture(this.instance.wuid);
@@ -862,6 +867,8 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   public async connectToWhatsapp(number?: string): Promise<WASocket> {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
     try {
       this.loadChatwoot();
       this.loadSettings();

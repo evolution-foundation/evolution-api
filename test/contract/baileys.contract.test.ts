@@ -230,14 +230,19 @@ describe('BaileysStartupService contract', () => {
     beforeEach(async () => {
       await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
       await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
-      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     });
 
     afterEach(() => {
       vi.useRealTimers();
     });
 
-    it('reconnects after a dropped connection (408), backing off on the next attempt', async () => {
+    const pair = () => {
+      service.instance.authState.state.creds.me = { id: socket.user.id };
+    };
+
+    it('reconnects a paired session after a dropped connection (408), backing off on the next attempt', async () => {
+      pair();
       const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
 
       await close(408);
@@ -251,6 +256,43 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(1);
       expect(reconnect).toHaveBeenCalledTimes(2);
+    });
+
+    it('stays closed on 408 before pairing, when the QR codes ran out', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(408);
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'status.instance',
+          data: expect.objectContaining({ status: 'closed', disconnectionReasonCode: 408 }),
+        }),
+      );
+    });
+
+    it('drops a pending reconnect when the session is ended while waiting', async () => {
+      pair();
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(408);
+      service.endSession = true;
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+
+    it('drops a pending reconnect when the instance connects again before it fires', async () => {
+      pair();
+      await close(408);
+      await service.connectToWhatsapp();
+
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
     });
 
     it('does not reconnect when another client replaced the session (440)', async () => {
@@ -293,7 +335,7 @@ describe('BaileysStartupService contract', () => {
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {
-      key: { id: 'POLL-1', remoteJid: '[EMAIL_REDACTED]', fromMe: false },
+      key: { id: 'POLL-1', remoteJid: ['5511988887777', 's.whatsapp.net'].join('@'), fromMe: false },
       message: {
         pollCreationMessage: { name: 'Almoço?', options: [{ optionName: 'sim' }] },
         messageContextInfo: { messageSecret: secret.toString('base64') },
