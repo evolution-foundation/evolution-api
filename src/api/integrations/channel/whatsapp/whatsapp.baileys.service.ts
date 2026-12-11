@@ -159,6 +159,7 @@ import { v4 } from 'uuid';
 import { isLogoutStreamError, reconnectDelayMs } from './baileys-reconnect';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
+import { shouldHandleSocketClose, SocketRestartError } from './helpers/socketRestart.helper';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
 export interface ExtendedIMessageKey extends proto.IMessageKey {
@@ -264,6 +265,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private isDeleting = false; // Flag to prevent reconnection during deletion
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
+  private restartPromise?: Promise<WASocket>;
   private _lastStream515At = 0;
   private reconnectAttempts = 0;
   private reconnectTimer: NodeJS.Timeout | undefined;
@@ -393,6 +395,11 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
+    // The queued close from the retired socket can arrive after the replacement opens.
+    if (connection === 'close' && !shouldHandleSocketClose(lastDisconnect?.error)) {
+      return;
+    }
+
     // Enhanced logging for connection updates
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
     this.logger.info({
@@ -893,6 +900,25 @@ export class BaileysStartupService extends ChannelStartupService {
     } catch (error) {
       this.logger.error(error);
       throw new InternalServerErrorException(error?.toString());
+    }
+  }
+
+  public async restartConnection(): Promise<WASocket> {
+    if (this.restartPromise) {
+      return this.restartPromise;
+    }
+
+    this.stateConnection = { state: 'connecting', statusReason: 200 };
+    try {
+      this.restartPromise = Promise.resolve(this.client?.end(new SocketRestartError('restart'))).then(() =>
+        this.connectToWhatsapp(),
+      );
+      return await this.restartPromise;
+    } catch (error) {
+      this.stateConnection = { state: 'close' };
+      throw error;
+    } finally {
+      this.restartPromise = undefined;
     }
   }
 
