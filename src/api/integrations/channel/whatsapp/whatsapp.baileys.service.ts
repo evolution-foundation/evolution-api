@@ -156,6 +156,7 @@ import sharp from 'sharp';
 import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
+import { isLogoutStreamError, reconnectDelayMs } from './baileys-reconnect';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
@@ -264,6 +265,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
   private _lastStream515At = 0;
+  private reconnectAttempts = 0;
 
   // Cumulative history sync counters (reset on new sync or completion)
   private historySyncMessageCount = 0;
@@ -277,7 +279,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
   // Reconnect behaviour for the Baileys "stream:error 515" sequence.
   // After WhatsApp emits 515 it usually closes with `loggedOut`; that close is *not* a real logout
-  // and we should reconnect. We treat any close arriving within this grace window as 515-driven.
+  // and we should reconnect. We treat any close arriving within this grace window as 515-driven,
+  // unless a later stream error is itself a logout (516 or a <conflict>).
   private static readonly STREAM_515_RECONNECT_GRACE_MS = 30_000;
   // The numeric WhatsApp stream-error code that triggers the grace-period reconnect above.
   private static readonly STREAM_ERROR_CODE_RECONNECT = '515';
@@ -443,7 +446,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (this.phoneNumber) {
         await delay(1000);
-        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber);
+        // WhatsApp can refuse the code (rate-overlimit, bad-request); the QR code still works.
+        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber).catch((error) => {
+          this.logger.error({ message: 'Pairing code request refused', error: error?.message, data: error?.data });
+          return null;
+        });
       } else {
         this.instance.qrcode.pairingCode = null;
       }
@@ -500,9 +507,6 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
-      // 408 = request timeout — added per #2501 to avoid reconnect loops on
-      // transient network drops where the server returned a 408 in the close.
-      const codesToNotReconnect = [DisconnectReason.loggedOut, DisconnectReason.forbidden, 402, 406, 408];
 
       // FIX: Do not reconnect if it's the initial connection (waiting for QR code)
       // This prevents infinite loop that blocks QR code generation
@@ -513,28 +517,24 @@ export class BaileysStartupService extends ChannelStartupService {
         return;
       }
 
-      // If a stream:error 515 (Baileys' "restart needed" handshake) just fired,
-      // a follow-up loggedOut is the expected restart signal — not an actual
-      // logout — so reconnect anyway.
       const recentStream515 = Date.now() - this._lastStream515At < BaileysStartupService.STREAM_515_RECONNECT_GRACE_MS;
-      const shouldReconnect =
-        !codesToNotReconnect.includes(statusCode) || (statusCode === DisconnectReason.loggedOut && recentStream515);
+      const delayMs = reconnectDelayMs(statusCode, this.reconnectAttempts + 1, recentStream515);
 
       this.logger.info({
         message: 'Connection closed, evaluating reconnection',
         statusCode,
-        shouldReconnect,
+        shouldReconnect: delayMs !== false,
+        delayMs,
         instanceName: this.instance.name,
       });
 
-      if (shouldReconnect) {
-        // Add 3 second delay before reconnection to prevent rapid reconnection loops
-        this.logger.info('Reconnecting in 3 seconds...');
+      if (delayMs !== false) {
+        this.reconnectAttempts++;
         setTimeout(async () => {
           await this.connectToWhatsapp(this.phoneNumber);
-        }, 3000);
+        }, delayMs);
       } else {
-        this.logger.info(`Skipping reconnection for status code ${statusCode} (code is in codesToNotReconnect list)`);
+        this.logger.info(`Skipping reconnection for status code ${statusCode}`);
         this.sendDataWebhook(Events.STATUS_INSTANCE, {
           instance: this.instance.name,
           status: 'closed',
@@ -574,6 +574,7 @@ export class BaileysStartupService extends ChannelStartupService {
         this.logger.warn('connectionUpdate: connection open but client.user is undefined, skipping');
         return;
       }
+      this.reconnectAttempts = 0;
       this.instance.wuid = this.client.user.id.replace(/:\d+/, '');
       try {
         const profilePic = await this.profilePicture(this.instance.wuid);
@@ -627,6 +628,28 @@ export class BaileysStartupService extends ChannelStartupService {
     if (connection === 'connecting') {
       this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
     }
+  }
+
+  /**
+   * Message lookup for Baileys: retry resends (`fromMe` keys) and, since 7.2, the `messageSecret`
+   * fallback for addons (poll votes, reactions, edits) to messages from either side. A miss must be
+   * `undefined`, otherwise Baileys resends whatever comes back.
+   */
+  private async getMessageForBaileys(key: proto.IMessageKey): Promise<proto.IMessage | undefined> {
+    const stored = (await this.getMessage(key, true)) as proto.IWebMessageInfo | undefined;
+    if (!stored?.message || !!stored.key?.fromMe !== !!key.fromMe) {
+      return undefined;
+    }
+
+    const messageSecret = stored.message.messageContextInfo?.messageSecret as unknown;
+    if (typeof messageSecret !== 'string') {
+      return stored.message;
+    }
+
+    return {
+      ...stored.message,
+      messageContextInfo: { ...stored.message.messageContextInfo, messageSecret: Buffer.from(messageSecret, 'base64') },
+    };
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {
@@ -767,7 +790,7 @@ export class BaileysStartupService extends ChannelStartupService {
       },
       msgRetryCounterCache: this.msgRetryCounterCache,
       generateHighQualityLinkPreview: true,
-      getMessage: async (key) => (await this.getMessage(key)) as Promise<proto.IMessage>,
+      getMessage: (key) => this.getMessageForBaileys(key),
       // Removido browserOptions para usar Multi-Device nativo (não WebClient)
       markOnlineOnConnect: this.localSettings.alwaysOnline,
       retryRequestDelayMs: 350,
@@ -825,9 +848,11 @@ export class BaileysStartupService extends ChannelStartupService {
       this.sendDataWebhook(Events.CALL, payload, true, ['websocket']);
     });
 
-    this.client.ws.on('CB:stream:error', (node: { attrs?: { code?: string | number } }) => {
+    this.client.ws.on('CB:stream:error', (node: { attrs?: { code?: string | number }; content?: unknown }) => {
       if (String(node?.attrs?.code) === BaileysStartupService.STREAM_ERROR_CODE_RECONNECT) {
         this._lastStream515At = Date.now();
+      } else if (isLogoutStreamError(node)) {
+        this._lastStream515At = 0;
       }
     });
 
