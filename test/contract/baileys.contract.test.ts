@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Fake WhatsApp socket shared with the mocked `makeWASocket` below.
 const socketRef = vi.hoisted(() => ({ current: null as any }));
@@ -194,6 +194,177 @@ describe('BaileysStartupService contract', () => {
       expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'close', disconnectionReasonCode: 401 }) }),
     );
     expect(reconnect).not.toHaveBeenCalled();
+  });
+
+  it('still emits the QR code when WhatsApp refuses the pairing code', async () => {
+    service.phoneNumber = '5511999999999';
+    socket.requestPairingCode = vi.fn(async () => {
+      throw Object.assign(new Error('rate-overlimit'), { data: { code: 429 } });
+    });
+
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+
+    await vi.waitFor(
+      () =>
+        expect(emitMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: 'qrcode.updated',
+            data: expect.objectContaining({ qrcode: expect.objectContaining({ code: 'QR-1', pairingCode: null }) }),
+          }),
+        ),
+      { timeout: 3000 },
+    );
+    expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
+  });
+
+  describe('reconnection', () => {
+    const close = async (statusCode: number) => {
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode } } } },
+      });
+      await service.eventProcessingQueue;
+      // connectionUpdate runs unawaited inside the queue; setImmediate is not faked.
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    beforeEach(async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const pair = () => {
+      service.instance.authState.state.creds.me = { id: socket.user.id };
+    };
+
+    it('reconnects a paired session after a dropped connection (408), backing off on the next attempt', async () => {
+      pair();
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(408);
+      vi.advanceTimersByTime(2_999);
+      expect(reconnect).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+
+      await close(408);
+      vi.advanceTimersByTime(5_999);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+    });
+
+    it('stays closed on 408 before pairing, when the QR codes ran out', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(408);
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'status.instance',
+          data: expect.objectContaining({ status: 'closed', disconnectionReasonCode: 408 }),
+        }),
+      );
+    });
+
+    it('drops a pending reconnect when the session is ended while waiting', async () => {
+      pair();
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(408);
+      service.endSession = true;
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+
+    it('drops a pending reconnect when the instance connects again before it fires', async () => {
+      pair();
+      await close(408);
+      await service.connectToWhatsapp();
+
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+
+    it('does not reconnect when another client replaced the session (440)', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(440);
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'status.instance',
+          data: expect.objectContaining({ status: 'closed', disconnectionReasonCode: 440 }),
+        }),
+      );
+    });
+
+    it('reconnects on the logout that follows a 515 restart', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      socket.ws.emit('CB:stream:error', { tag: 'stream:error', attrs: { code: '515' } });
+      await close(401);
+      vi.advanceTimersByTime(3_000);
+
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reconnect when the logout comes from a 516 stream error after a 515 restart', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      socket.ws.emit('CB:stream:error', { tag: 'stream:error', attrs: { code: '515' } });
+      socket.ws.emit('CB:stream:error', { tag: 'stream:error', attrs: { code: '516' } });
+      await close(401);
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('message lookup for Baileys', () => {
+    const secret = Buffer.alloc(32, 7);
+    const pollRow = {
+      key: { id: 'POLL-1', remoteJid: ['5511988887777', 's.whatsapp.net'].join('@'), fromMe: false },
+      message: {
+        pollCreationMessage: { name: 'Almoço?', options: [{ optionName: 'sim' }] },
+        messageContextInfo: { messageSecret: secret.toString('base64') },
+      },
+    };
+
+    it('returns undefined when the message is not stored, so Baileys does not resend an empty one', async () => {
+      vi.spyOn(service, 'getMessage').mockResolvedValue(undefined);
+
+      expect(await service.getMessageForBaileys({ id: 'GONE', remoteJid: pollRow.key.remoteJid, fromMe: true })).toBe(
+        undefined,
+      );
+    });
+
+    it("returns someone else's poll with its secret as bytes", async () => {
+      vi.spyOn(service, 'getMessage').mockResolvedValue(pollRow);
+
+      const message = await service.getMessageForBaileys({ ...pollRow.key });
+
+      expect(message.pollCreationMessage).toEqual(pollRow.message.pollCreationMessage);
+      expect(Buffer.isBuffer(message.messageContextInfo.messageSecret)).toBe(true);
+      expect(message.messageContextInfo.messageSecret.equals(secret)).toBe(true);
+    });
+
+    it('does not answer a key whose fromMe differs from the stored message', async () => {
+      vi.spyOn(service, 'getMessage').mockResolvedValue(pollRow);
+
+      expect(await service.getMessageForBaileys({ ...pollRow.key, fromMe: true })).toBe(undefined);
+    });
   });
 
   it('emits an incoming text message with its conversation text and pushName', async () => {
