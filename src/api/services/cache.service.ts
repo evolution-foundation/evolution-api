@@ -85,6 +85,13 @@ export class CacheService {
     }
   }
 
+  async hFields(key: string, prefix: string): Promise<string[]> {
+    if (!this.cache) {
+      return [];
+    }
+    return this.cache.hFields(key, prefix);
+  }
+
   async deleteAll(appendCriteria?: string) {
     if (!this.cache) {
       return;
