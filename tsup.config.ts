@@ -26,6 +26,9 @@ export default defineConfig({
   // Apenas o nome exato @prisma/client é bundlado (redirecionado pelo alias para o client
   // gerado). Subpaths como @prisma/client/runtime/* permanecem externos (node_modules).
   noExternal: [/^@prisma\/client$/],
+  // tsup switches to swc whenever @swc/core resolves (emitDecoratorMetadata is on). Keep the
+  // es2020 field semantics esbuild uses: initializers that read constructor parameter properties.
+  swc: { jsc: { transform: { useDefineForClassFields: false } } },
   esbuildOptions(options) {
     // platform node: garante o shim de import.meta.url no bundle CJS (client Prisma 7 usa import.meta)
     options.platform = 'node';
