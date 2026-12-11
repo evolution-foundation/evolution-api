@@ -14,6 +14,7 @@ import { Logger } from '@config/logger.config';
 import { NotFoundException } from '@exceptions';
 import { Contact, Message, Prisma } from '@prisma/client';
 import { createJid } from '@utils/createJid';
+import { formatEventTimestamp } from '@utils/formatEventTimestamp';
 import { WASocket } from 'baileys';
 import { isArray } from 'class-validator';
 import EventEmitter2 from 'eventemitter2';
@@ -440,9 +441,7 @@ export class ChannelStartupService {
     extra?: Record<string, any>,
   ) {
     const serverUrl = this.configService.get<HttpServer>('SERVER').URL;
-    const tzoffset = new Date().getTimezoneOffset() * 60000; //offset in milliseconds
-    const localISOTime = new Date(Date.now() - tzoffset).toISOString();
-    const now = localISOTime;
+    const now = formatEventTimestamp(new Date());
 
     const expose = this.configService.get<Auth>('AUTHENTICATION').EXPOSE_IN_FETCH_INSTANCES;
 
