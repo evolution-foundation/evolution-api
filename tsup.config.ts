@@ -26,6 +26,12 @@ export default defineConfig({
   // Apenas o nome exato @prisma/client é bundlado (redirecionado pelo alias para o client
   // gerado). Subpaths como @prisma/client/runtime/* permanecem externos (node_modules).
   noExternal: [/^@prisma\/client$/],
+  // Com emitDecoratorMetadata no tsconfig, o tsup compila via swc sempre que acha um @swc/core
+  // (inclusive num node_modules de diretório acima). O swc usa a semântica de class fields do
+  // ES2022, que roda o inicializador de campo antes da atribuição dos parameter properties
+  // (ex.: `logBaileys = this.configService.get(...)` vê `configService` undefined). Mantém a
+  // semântica do target es2020, a mesma do esbuild usado no Docker e no CI.
+  swc: { jsc: { transform: { useDefineForClassFields: false } } },
   esbuildOptions(options) {
     // platform node: garante o shim de import.meta.url no bundle CJS (client Prisma 7 usa import.meta)
     options.platform = 'node';
