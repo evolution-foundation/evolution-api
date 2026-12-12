@@ -1,103 +1,207 @@
 // Importing the service needs a generated Prisma client (npm run db:generate).
 import '@api/server.module';
 
+import axios from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { SendAudioDto, SendMediaDto } from '@api/dto/sendMessage.dto';
 import { BusinessStartupService } from '@api/integrations/channel/meta/whatsapp.business.service';
-import { detectAudioType } from '@utils/detectAudioType';
-import { describe, expect, it } from 'vitest';
+import { OGG_OPUS, readOpusHead } from '@utils/detectAudioType';
 
-// Synthetic headers only: enough bytes for the magic numbers, no real audio.
-// First Ogg page: 27-byte header ending in the segment count, a one-entry segment table, then the codec header.
-const oggPage = (packet: Buffer) =>
-  Buffer.concat([
-    Buffer.from('OggS', 'latin1'),
-    Buffer.from([0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, packet.length]),
-    packet,
-    Buffer.alloc(32),
-  ]);
-const oggOpus = oggPage(Buffer.concat([Buffer.from('OpusHead', 'latin1'), Buffer.alloc(11)]));
-const oggVorbis = oggPage(Buffer.concat([Buffer.from([1]), Buffer.from('vorbis', 'latin1'), Buffer.alloc(23)]));
-const mp3Id3 = Buffer.concat([Buffer.from('ID3', 'latin1'), Buffer.from([4, 0, 0, 0, 0, 0, 0]), Buffer.alloc(32)]);
-const mp3Frame = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(32)]);
-const aacAdts = Buffer.concat([Buffer.from([0xff, 0xf1, 0x50, 0x80]), Buffer.alloc(32)]);
-const m4a = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypM4A ', 'latin1'), Buffer.alloc(32)]);
-const amr = Buffer.concat([Buffer.from('#!AMR\n', 'latin1'), Buffer.alloc(32)]);
+import {
+  decodedSeconds,
+  m4a,
+  mp3Id3,
+  oggOpus,
+  oggVorbis,
+  SAMPLE_SECONDS,
+  stereoOpusSample,
+  vorbisSample,
+} from './fixtures/audio';
 
-function fakeService() {
-  const uploads: any[] = [];
-  const self = {
-    configService: { get: () => ({}) },
-    logger: { verbose: () => undefined },
-    getIdMedia: async (media: any) => {
-      uploads.push({ ...media });
+type UploadedFile = { buffer: Buffer; originalname: string; mimetype: string };
+type UploadedMedia = { fileName: string; mimetype?: string; media: string | UploadedFile };
+type Upload = { media: UploadedMedia; isFile: boolean };
+type SentPayload = { type: string; audio?: Record<string, unknown>; context?: { message_id: string } };
+type ProcessedAudio = { mimetype: string; fileName?: string; voice?: boolean; ptt?: boolean; id?: string };
+
+type TestService = {
+  uploads: Upload[];
+  sent: SentPayload[];
+  processAudio(audio: string, number: string, file?: UploadedFile): Promise<ProcessedAudio>;
+  audioWhatsapp(data: SendAudioDto): Promise<unknown>;
+  mediaMessage(data: SendMediaDto): Promise<unknown>;
+};
+
+/**
+ * A BusinessStartupService that records its uploads to the Graph API and stops right after building
+ * the message payload, before the network and the database.
+ */
+function service(converterUrl?: string): TestService {
+  const uploads: Upload[] = [];
+  const sent: SentPayload[] = [];
+  const doubles = {
+    uploads,
+    sent,
+    logger: { verbose: vi.fn(), error: vi.fn(), log: vi.fn(), warn: vi.fn() },
+    configService: { get: () => ({ API_URL: converterUrl }) },
+    getIdMedia: vi.fn(async (media: UploadedMedia, isFile = false) => {
+      uploads.push({ media, isFile });
       return 'media-id';
-    },
+    }),
+    post: vi.fn(async (payload: SentPayload) => {
+      sent.push(payload);
+      throw new Error('stop before network');
+    }),
   };
-  return { self, uploads };
+  // The doubles replace the private collaborators of the real class, so the result is only typed by what tests use.
+  return Object.assign(Object.create(BusinessStartupService.prototype) as object, doubles) as unknown as TestService;
 }
 
-describe('BusinessStartupService.processAudio (base64, no audio converter)', () => {
-  it('uploads Ogg/Opus voice notes as audio/ogg with the opus codec, not audio/mpeg', async () => {
-    const { self, uploads } = fakeService();
-    const result = await BusinessStartupService.prototype.processAudio.call(
-      self,
-      oggOpus.toString('base64'),
-      '+55 11 90000-0000',
-      undefined,
-    );
+/** The uploaded media as a buffer, whether it went up as base64 or as a multipart file. */
+const uploadedBytes = (upload: Upload) =>
+  typeof upload.media.media === 'string' ? Buffer.from(upload.media.media, 'base64') : upload.media.media.buffer;
 
-    expect(uploads).toHaveLength(1);
-    expect(uploads[0].mimetype).toBe('audio/ogg; codecs=opus');
-    expect(uploads[0].fileName).toMatch(/\.ogg$/);
-    expect(result.mimetype).toBe('audio/ogg; codecs=opus');
-    expect(result.id).toBe('media-id');
+const NUMBER = '5511900000000';
+const file = (buffer: Buffer, originalname: string, mimetype: string): UploadedFile => ({
+  buffer,
+  originalname,
+  mimetype,
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('BusinessStartupService voice notes', () => {
+  it('uploads mono Ogg/Opus as is, labelled with its codec instead of audio/mpeg', async () => {
+    const instance = service();
+    const result = await instance.processAudio(oggOpus.toString('base64'), '+55 11 90000-0000');
+
+    expect(instance.uploads).toHaveLength(1);
+    expect(instance.uploads[0].media).toMatchObject({ mimetype: OGG_OPUS.mimetype, media: oggOpus.toString('base64') });
+    expect(instance.uploads[0].media.fileName).toMatch(/\.ogg$/);
+    expect(result).toMatchObject({ mimetype: OGG_OPUS.mimetype, voice: true, ptt: true, id: 'media-id' });
   });
 
-  it('does not label Ogg/Vorbis as audio/ogg, which Meta only accepts with Opus', async () => {
-    const { self, uploads } = fakeService();
-    const result = await BusinessStartupService.prototype.processAudio.call(
-      self,
-      oggVorbis.toString('base64'),
-      '5511900000000',
-      undefined,
-    );
+  it('sends Ogg/Opus from sendWhatsAppAudio with voice: true and keeps quoted replies', async () => {
+    const instance = service();
+    const data = { number: NUMBER, audio: oggOpus.toString('base64'), quoted: { key: { id: 'quoted-id' } } };
+    await expect(instance.audioWhatsapp(data as SendAudioDto)).rejects.toThrow();
 
-    expect(uploads[0].mimetype).toBe('audio/mpeg');
-    expect(uploads[0].fileName).toMatch(/\.mp3$/);
-    expect(result.mimetype).toBe('audio/mpeg');
+    expect(instance.sent[0].type).toBe('audio');
+    expect(instance.sent[0].audio).toEqual({ id: 'media-id', voice: true });
+    expect(instance.sent[0].context).toEqual({ message_id: 'quoted-id' });
   });
 
-  it('keeps MP3 uploads as audio/mpeg', async () => {
-    const { self, uploads } = fakeService();
-    const result = await BusinessStartupService.prototype.processAudio.call(
-      self,
-      mp3Id3.toString('base64'),
-      '5511900000000',
-      undefined,
-    );
+  it('keeps mono Ogg/Opus away from an MP3 converter, which would drop the voice note format', async () => {
+    const post = vi.spyOn(axios, 'post');
+    const instance = service('https://converter.invalid');
+    const result = await instance.processAudio(oggOpus.toString('base64'), NUMBER);
 
-    expect(uploads[0].mimetype).toBe('audio/mpeg');
-    expect(uploads[0].fileName).toMatch(/\.mp3$/);
-    expect(result.mimetype).toBe('audio/mpeg');
+    expect(post).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ mimetype: OGG_OPUS.mimetype, voice: true });
+  });
+
+  it('labels multipart Ogg/Opus from its content, not from the name and type the client sent', async () => {
+    const instance = service('https://converter.invalid');
+    const result = await instance.processAudio('', NUMBER, file(oggOpus, 'recording.bin', 'application/octet-stream'));
+
+    expect(result.voice).toBe(true);
+    expect(instance.uploads[0].isFile).toBe(true);
+    expect(instance.uploads[0].media.media).toMatchObject({ mimetype: OGG_OPUS.mimetype });
+    expect((instance.uploads[0].media.media as UploadedFile).originalname).toMatch(/\.ogg$/);
+  });
+
+  it('downmixes stereo Opus to mono, which the Cloud API requires, even with an MP3 converter', async () => {
+    const post = vi.spyOn(axios, 'post');
+    const instance = service('https://converter.invalid');
+    const result = await instance.processAudio(stereoOpusSample.toString('base64'), NUMBER);
+
+    expect(post).not.toHaveBeenCalled();
+    const uploaded = uploadedBytes(instance.uploads[0]);
+    expect(readOpusHead(uploaded)).toEqual({ channels: 1, mappingFamily: 0 });
+    expect(decodedSeconds(uploaded)).toBeCloseTo(SAMPLE_SECONDS, 1);
+    expect(result).toMatchObject({ mimetype: OGG_OPUS.mimetype, voice: true, ptt: true });
+  });
+
+  it('downmixes multipart stereo Opus too', async () => {
+    const instance = service();
+    const result = await instance.processAudio('', NUMBER, file(stereoOpusSample, 'recording.ogg', 'audio/ogg'));
+
+    expect(readOpusHead(uploadedBytes(instance.uploads[0]))?.channels).toBe(1);
+    expect(result.voice).toBe(true);
+  });
+
+  it('transcodes Ogg with another codec to mono Ogg/Opus without a converter, keeping the audio', async () => {
+    const instance = service();
+    const result = await instance.processAudio(vorbisSample.toString('base64'), NUMBER);
+
+    const uploaded = uploadedBytes(instance.uploads[0]);
+    expect(readOpusHead(uploaded)).toEqual({ channels: 1, mappingFamily: 0 });
+    expect(decodedSeconds(uploaded)).toBeCloseTo(SAMPLE_SECONDS, 1);
+    expect(instance.uploads[0].media.fileName).toMatch(/\.ogg$/);
+    expect(result).toMatchObject({ mimetype: OGG_OPUS.mimetype, voice: true, ptt: true });
+  });
+
+  it('leaves Ogg with another codec to the converter when one is configured', async () => {
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: { audio: mp3Id3.toString('base64') } });
+    const instance = service('https://converter.invalid');
+    const result = await instance.processAudio(vorbisSample.toString('base64'), NUMBER);
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ mimetype: 'audio/mpeg', id: 'media-id' });
+    expect(result.voice).toBeUndefined();
+  });
+
+  it('answers 400 for Ogg it cannot read, before uploading', async () => {
+    for (const data of [oggVorbis, oggOpus.subarray(0, 30), Buffer.from('OggS')]) {
+      const instance = service();
+      await expect(instance.processAudio(data.toString('base64'), NUMBER)).rejects.toMatchObject({ status: 400 });
+      expect(instance.uploads).toHaveLength(0);
+    }
   });
 });
 
-describe('detectAudioType', () => {
-  it('recognises the containers accepted by the Cloud API', () => {
-    expect(detectAudioType(oggOpus)).toEqual({ mimetype: 'audio/ogg; codecs=opus', extension: 'ogg' });
-    expect(detectAudioType(mp3Id3)).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
-    expect(detectAudioType(mp3Frame)).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
-    expect(detectAudioType(aacAdts)).toEqual({ mimetype: 'audio/aac', extension: 'aac' });
-    expect(detectAudioType(m4a)).toEqual({ mimetype: 'audio/mp4', extension: 'm4a' });
-    expect(detectAudioType(amr)).toEqual({ mimetype: 'audio/amr', extension: 'amr' });
+describe('BusinessStartupService ordinary audio', () => {
+  it('keeps MP3 uploads as audio/mpeg', async () => {
+    const instance = service();
+    const result = await instance.processAudio(mp3Id3.toString('base64'), NUMBER);
+
+    expect(instance.uploads[0].media).toMatchObject({ mimetype: 'audio/mpeg' });
+    expect(instance.uploads[0].media.fileName).toMatch(/\.mp3$/);
+    expect(result.mimetype).toBe('audio/mpeg');
   });
 
-  it('only treats Ogg as supported when the first page carries OpusHead', () => {
-    expect(detectAudioType(oggVorbis)).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
-    expect(detectAudioType(oggOpus.subarray(0, 30))).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
+  it('labels other multipart audio from its content when there is no converter', async () => {
+    const instance = service();
+    const result = await instance.processAudio('', NUMBER, file(m4a, 'recording.bin', 'application/octet-stream'));
+
+    expect(result.mimetype).toBe('audio/mp4');
+    expect(instance.uploads[0].media.media).toMatchObject({ mimetype: 'audio/mp4' });
+    expect((instance.uploads[0].media.media as UploadedFile).originalname).toMatch(/\.m4a$/);
   });
 
-  it('falls back to audio/mpeg for unknown or empty input', () => {
-    expect(detectAudioType(Buffer.from('hello world'))).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
-    expect(detectAudioType(Buffer.alloc(0))).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
+  it('keeps the client type of multipart audio it does not recognise', async () => {
+    const instance = service();
+    const wav = file(Buffer.from('RIFF....WAVEfmt '), 'recording.wav', 'audio/wav');
+    const result = await instance.processAudio('', NUMBER, wav);
+
+    expect(result.mimetype).toBe('audio/wav');
+    expect((instance.uploads[0].media.media as UploadedFile).originalname).toBe('recording.wav');
+  });
+
+  it('keeps MP3 from sendWhatsAppAudio an ordinary audio message', async () => {
+    const instance = service();
+    const data = { number: NUMBER, audio: mp3Id3.toString('base64') };
+    await expect(instance.audioWhatsapp(data as SendAudioDto)).rejects.toThrow();
+
+    expect(instance.sent[0].audio).toEqual({ id: 'media-id' });
+  });
+
+  it('keeps Ogg/Opus from sendMedia an ordinary audio message', async () => {
+    const instance = service();
+    const data = { number: NUMBER, media: oggOpus.toString('base64'), mediatype: 'audio', fileName: 'recording.ogg' };
+    await expect(instance.mediaMessage(data as SendMediaDto)).rejects.toThrow();
+
+    expect(instance.sent[0].audio).toEqual({ id: 'media-id' });
   });
 });

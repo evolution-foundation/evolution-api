@@ -22,8 +22,9 @@ import { ChannelStartupService } from '@api/services/channel.service';
 import { Events, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
+import { AudioConversionError, convertAudioToOggOpus } from '@utils/convertAudioToOggOpus';
 import { createJid } from '@utils/createJid';
-import { detectAudioType } from '@utils/detectAudioType';
+import { detectAudioType, isOgg, OGG_OPUS, readOpusHead, sniffAudioType } from '@utils/detectAudioType';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
 import axios from 'axios';
@@ -32,6 +33,23 @@ import EventEmitter2 from 'eventemitter2';
 import FormData from 'form-data';
 import mimeTypes from 'mime-types';
 import { join } from 'path';
+
+// Enough for the magic numbers and for the first Ogg page, which holds the whole Opus identification header.
+const AUDIO_HEADER_BYTES = 768;
+
+// A multipart upload, as multer hands it to the controllers.
+type UploadedAudioFile = { buffer: Buffer; originalname: string; mimetype: string };
+
+type VoiceNoteMedia = {
+  fileName: string;
+  mediaType: 'audio';
+  media: string | UploadedAudioFile;
+  mimetype: string;
+  voice: true;
+  ptt: true;
+  id?: string;
+  type?: 'id';
+};
 
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
@@ -1140,6 +1158,7 @@ export class BusinessStartupService extends ChannelStartupService {
                 message['fileName'] &&
                 !isImage && { filename: message['fileName'] }),
               ...(message['mediaType'] !== 'audio' && message['caption'] && { caption: message['caption'] }),
+              ...(message['mediaType'] === 'audio' && message['voice'] === true && { voice: true }),
             },
           };
           quoted ? (content.context = { message_id: quoted.id }) : content;
@@ -1420,9 +1439,72 @@ export class BusinessStartupService extends ChannelStartupService {
     return mediaSent;
   }
 
+  private async uploadVoiceNote(hash: string, audio: string, file?: UploadedAudioFile): Promise<VoiceNoteMedia> {
+    const fileName = `${hash}.${OGG_OPUS.extension}`;
+    const voiceNote: VoiceNoteMedia = {
+      fileName,
+      mediaType: 'audio',
+      media: file ? { ...file, originalname: fileName, mimetype: OGG_OPUS.mimetype } : audio,
+      mimetype: OGG_OPUS.mimetype,
+      voice: true,
+      ptt: true,
+    };
+
+    voiceNote.id = await this.getIdMedia(voiceNote, !!file);
+    voiceNote.type = 'id';
+
+    return voiceNote;
+  }
+
+  private async transcodeToVoiceNote(hash: string, input: Buffer): Promise<VoiceNoteMedia> {
+    let converted: Buffer;
+    try {
+      converted = await convertAudioToOggOpus(input);
+    } catch (error) {
+      this.logger.error(`Failed to convert audio to Ogg/Opus: ${error?.message || error}`);
+      const reason = error instanceof AudioConversionError ? error.reason : 'failed';
+      if (reason === 'too_large') {
+        throw new BadRequestException(
+          'The audio is too long: converted to Ogg/Opus it exceeds the 16 MB the Cloud API accepts.',
+        );
+      }
+      if (reason === 'unreadable') {
+        throw new BadRequestException('Could not read the Ogg audio. Send Ogg/Opus, MP3, AAC, M4A or AMR.');
+      }
+      throw new InternalServerErrorException(
+        reason === 'timeout'
+          ? 'The audio took too long to convert to Ogg/Opus.'
+          : 'Failed to convert the audio to Ogg/Opus.',
+      );
+    }
+
+    // ffmpeg exited cleanly, so output that is not Ogg/Opus is a server-side fault, not a bad request.
+    if (sniffAudioType(converted.subarray(0, AUDIO_HEADER_BYTES)) !== OGG_OPUS) {
+      throw new InternalServerErrorException('Failed to convert the audio to Ogg/Opus.');
+    }
+
+    return this.uploadVoiceNote(hash, converted.toString('base64'));
+  }
+
   public async processAudio(audio: string, number: string, file: any) {
     number = number.replace(/\D/g, '');
     const hash = `${number}-${new Date().getTime()}`;
+
+    // Only the first bytes are needed to identify the container.
+    const header: Buffer | undefined = file?.buffer
+      ? file.buffer.subarray(0, AUDIO_HEADER_BYTES)
+      : audio && !isURL(audio)
+        ? Buffer.from(audio.slice(0, (AUDIO_HEADER_BYTES / 3) * 4), 'base64')
+        : undefined;
+
+    // Ogg/Opus is the voice note format: send it with voice: true and keep it away from the MP3 converter.
+    // The Cloud API only accepts mono Opus, so only that is uploaded as is; stereo and multichannel Opus
+    // are downmixed to mono first.
+    const opusHead = header && readOpusHead(header);
+    if (opusHead) {
+      if (opusHead.channels === 1 && opusHead.mappingFamily === 0) return this.uploadVoiceNote(hash, audio, file);
+      return this.transcodeToVoiceNote(hash, file?.buffer ?? Buffer.from(audio, 'base64'));
+    }
 
     const audioConverterConfig = this.configService.get<AudioConverter>('AUDIO_CONVERTER');
     if (audioConverterConfig.API_URL) {
@@ -1469,6 +1551,12 @@ export class BusinessStartupService extends ChannelStartupService {
       this.logger.verbose('Audio converted');
       return prepareMedia;
     } else {
+      // Meta only accepts Ogg with the Opus codec: other Ogg codecs (e.g. Vorbis) would be uploaded under another
+      // type and accepted without ever being delivered, so transcode them to Ogg/Opus with the bundled ffmpeg.
+      if (header && isOgg(header)) {
+        return this.transcodeToVoiceNote(hash, file?.buffer ?? Buffer.from(audio, 'base64'));
+      }
+
       let mimetype: string | false;
 
       const prepareMedia: any = {
@@ -1484,7 +1572,7 @@ export class BusinessStartupService extends ChannelStartupService {
       } else if (audio && !file) {
         // The base64 body carries no name or type, so use the real container instead of a fixed .mp3:
         // Ogg/Opus voice notes uploaded as audio/mpeg are accepted by Meta but never delivered.
-        const audioType = detectAudioType(Buffer.from(audio.slice(0, 64), 'base64'));
+        const audioType = detectAudioType(header);
         prepareMedia.fileName = `${hash}.${audioType.extension}`;
         prepareMedia.mimetype = audioType.mimetype;
         mimetype = audioType.mimetype;
@@ -1492,11 +1580,15 @@ export class BusinessStartupService extends ChannelStartupService {
         prepareMedia.id = id;
         prepareMedia.type = 'id';
       } else if (file) {
-        prepareMedia.media = file;
+        // The client's name and type can be anything (e.g. application/octet-stream), so prefer the real container.
+        const audioType = sniffAudioType(header);
+        prepareMedia.media = audioType
+          ? { ...file, originalname: `${hash}.${audioType.extension}`, mimetype: audioType.mimetype }
+          : file;
         const id = await this.getIdMedia(prepareMedia, true);
         prepareMedia.id = id;
         prepareMedia.type = 'id';
-        mimetype = file.mimetype;
+        mimetype = prepareMedia.media.mimetype;
       }
 
       prepareMedia.mimetype = mimetype;
