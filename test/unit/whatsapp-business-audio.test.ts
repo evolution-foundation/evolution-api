@@ -1,13 +1,9 @@
-// Run: npx tsx --test test/whatsapp-business-audio.test.ts
 // Importing the service needs a generated Prisma client (npm run db:generate).
-import '../src/api/server.module';
+import '@api/server.module';
 
-import { BusinessStartupService } from '../src/api/integrations/channel/meta/whatsapp.business.service';
-import { detectAudioType } from '../src/utils/detectAudioType';
-import assert from 'node:assert/strict';
-import { after, describe, it } from 'node:test';
-
-after(() => setImmediate(() => process.exit(0)));
+import { BusinessStartupService } from '@api/integrations/channel/meta/whatsapp.business.service';
+import { detectAudioType } from '@utils/detectAudioType';
+import { describe, expect, it } from 'vitest';
 
 // Synthetic headers only: enough bytes for the magic numbers, no real audio.
 // First Ogg page: 27-byte header ending in the segment count, a one-entry segment table, then the codec header.
@@ -49,11 +45,11 @@ describe('BusinessStartupService.processAudio (base64, no audio converter)', () 
       undefined,
     );
 
-    assert.equal(uploads.length, 1);
-    assert.equal(uploads[0].mimetype, 'audio/ogg; codecs=opus');
-    assert.match(uploads[0].fileName, /\.ogg$/);
-    assert.equal(result.mimetype, 'audio/ogg; codecs=opus');
-    assert.equal(result.id, 'media-id');
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].mimetype).toBe('audio/ogg; codecs=opus');
+    expect(uploads[0].fileName).toMatch(/\.ogg$/);
+    expect(result.mimetype).toBe('audio/ogg; codecs=opus');
+    expect(result.id).toBe('media-id');
   });
 
   it('does not label Ogg/Vorbis as audio/ogg, which Meta only accepts with Opus', async () => {
@@ -65,9 +61,9 @@ describe('BusinessStartupService.processAudio (base64, no audio converter)', () 
       undefined,
     );
 
-    assert.equal(uploads[0].mimetype, 'audio/mpeg');
-    assert.match(uploads[0].fileName, /\.mp3$/);
-    assert.equal(result.mimetype, 'audio/mpeg');
+    expect(uploads[0].mimetype).toBe('audio/mpeg');
+    expect(uploads[0].fileName).toMatch(/\.mp3$/);
+    expect(result.mimetype).toBe('audio/mpeg');
   });
 
   it('keeps MP3 uploads as audio/mpeg', async () => {
@@ -79,29 +75,29 @@ describe('BusinessStartupService.processAudio (base64, no audio converter)', () 
       undefined,
     );
 
-    assert.equal(uploads[0].mimetype, 'audio/mpeg');
-    assert.match(uploads[0].fileName, /\.mp3$/);
-    assert.equal(result.mimetype, 'audio/mpeg');
+    expect(uploads[0].mimetype).toBe('audio/mpeg');
+    expect(uploads[0].fileName).toMatch(/\.mp3$/);
+    expect(result.mimetype).toBe('audio/mpeg');
   });
 });
 
 describe('detectAudioType', () => {
   it('recognises the containers accepted by the Cloud API', () => {
-    assert.deepEqual(detectAudioType(oggOpus), { mimetype: 'audio/ogg; codecs=opus', extension: 'ogg' });
-    assert.deepEqual(detectAudioType(mp3Id3), { mimetype: 'audio/mpeg', extension: 'mp3' });
-    assert.deepEqual(detectAudioType(mp3Frame), { mimetype: 'audio/mpeg', extension: 'mp3' });
-    assert.deepEqual(detectAudioType(aacAdts), { mimetype: 'audio/aac', extension: 'aac' });
-    assert.deepEqual(detectAudioType(m4a), { mimetype: 'audio/mp4', extension: 'm4a' });
-    assert.deepEqual(detectAudioType(amr), { mimetype: 'audio/amr', extension: 'amr' });
+    expect(detectAudioType(oggOpus)).toEqual({ mimetype: 'audio/ogg; codecs=opus', extension: 'ogg' });
+    expect(detectAudioType(mp3Id3)).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
+    expect(detectAudioType(mp3Frame)).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
+    expect(detectAudioType(aacAdts)).toEqual({ mimetype: 'audio/aac', extension: 'aac' });
+    expect(detectAudioType(m4a)).toEqual({ mimetype: 'audio/mp4', extension: 'm4a' });
+    expect(detectAudioType(amr)).toEqual({ mimetype: 'audio/amr', extension: 'amr' });
   });
 
   it('only treats Ogg as supported when the first page carries OpusHead', () => {
-    assert.deepEqual(detectAudioType(oggVorbis), { mimetype: 'audio/mpeg', extension: 'mp3' });
-    assert.deepEqual(detectAudioType(oggOpus.subarray(0, 30)), { mimetype: 'audio/mpeg', extension: 'mp3' });
+    expect(detectAudioType(oggVorbis)).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
+    expect(detectAudioType(oggOpus.subarray(0, 30))).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
   });
 
   it('falls back to audio/mpeg for unknown or empty input', () => {
-    assert.deepEqual(detectAudioType(Buffer.from('hello world')), { mimetype: 'audio/mpeg', extension: 'mp3' });
-    assert.deepEqual(detectAudioType(Buffer.alloc(0)), { mimetype: 'audio/mpeg', extension: 'mp3' });
+    expect(detectAudioType(Buffer.from('hello world'))).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
+    expect(detectAudioType(Buffer.alloc(0))).toEqual({ mimetype: 'audio/mpeg', extension: 'mp3' });
   });
 });
