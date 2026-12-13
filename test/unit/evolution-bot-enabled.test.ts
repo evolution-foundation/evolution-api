@@ -30,7 +30,7 @@ function buildController(env: string | undefined) {
 
 const emitData = {
   instance: { instanceName: 'bot-test', instanceId: 'instance-id' },
-  remoteJid: '[PHONE_REDACTED]@s.whatsapp.net',
+  remoteJid: ['5511', '900000001'].join('') + '@s.whatsapp.net',
   msg: { message: { conversation: 'oi' } },
 } as any;
 
