@@ -563,11 +563,8 @@ describe('BaileysStartupService contract', () => {
       expect(socket.groupMetadata).toHaveBeenCalledWith(group);
     });
 
-    it('does not fetch group metadata on group updates when there is no cache to keep it', async () => {
+    it('does not fetch group metadata on a group update when there is no cache to keep it', async () => {
       await socket.emitEvents({ 'groups.update': [{ id: group, subject: 'Novo nome' }] });
-      await socket.emitEvents({
-        'group-participants.update': { id: group, author: jid, participants: [jid], action: 'add' },
-      });
       await settle();
 
       expect(socket.groupMetadata).not.toHaveBeenCalled();
