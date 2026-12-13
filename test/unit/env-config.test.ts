@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { CacheConf, ConfigService } from '@config/env.config';
+import { CacheConf, ConfigService, HttpServer } from '@config/env.config';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -17,5 +17,26 @@ describe('CACHE.LOCAL.TTL', () => {
     vi.stubEnv('CACHE_LOCAL_TTL', undefined);
     vi.stubEnv('CACHE_REDIS_TTL', '604800');
     expect(new ConfigService().get<CacheConf>('CACHE').LOCAL.TTL).toBe(86400);
+  });
+});
+
+describe('SERVER.KEEPALIVE_TIMEOUT', () => {
+  const keepAlive = () => new ConfigService().get<HttpServer>('SERVER').KEEPALIVE_TIMEOUT;
+
+  it('defaults above the 90 s idle timeout of pooled clients such as Go net/http', () => {
+    vi.stubEnv('SERVER_KEEPALIVE_TIMEOUT', undefined);
+    expect(keepAlive()).toBe(95000);
+  });
+
+  it('reads SERVER_KEEPALIVE_TIMEOUT in milliseconds', () => {
+    vi.stubEnv('SERVER_KEEPALIVE_TIMEOUT', '120000');
+    expect(keepAlive()).toBe(120000);
+  });
+
+  it('falls back to the default on zero, negative or non-numeric values', () => {
+    for (const value of ['0', '-1', 'abc', '']) {
+      vi.stubEnv('SERVER_KEEPALIVE_TIMEOUT', value);
+      expect(keepAlive()).toBe(95000);
+    }
   });
 });
