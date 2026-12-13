@@ -238,6 +238,11 @@ function normalizeListType(listMessage?: proto.Message.IListMessage | null): voi
   }
 }
 
+// Disappearing messages arrive wrapped in an `ephemeralMessage` envelope; the content is the inner message.
+function unwrapEphemeral(message?: proto.IMessage | null): proto.IMessage | null | undefined {
+  return message?.ephemeralMessage?.message ?? message;
+}
+
 export class BaileysStartupService extends ChannelStartupService {
   private messageProcessor = new BaileysMessageProcessor();
 
@@ -1523,16 +1528,17 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
+          const content = unwrapEphemeral(received?.message);
           const isMedia =
-            received?.message?.imageMessage ||
-            received?.message?.videoMessage ||
-            received?.message?.stickerMessage ||
-            received?.message?.documentMessage ||
-            received?.message?.documentWithCaptionMessage ||
-            received?.message?.ptvMessage ||
-            received?.message?.audioMessage;
+            content?.imageMessage ||
+            content?.videoMessage ||
+            content?.stickerMessage ||
+            content?.documentMessage ||
+            content?.documentWithCaptionMessage ||
+            content?.ptvMessage ||
+            content?.audioMessage;
 
-          const isVideo = received?.message?.videoMessage;
+          const isVideo = content?.videoMessage;
 
           if (this.localSettings.readMessages && received.key.id !== 'status@broadcast') {
             await this.client.readMessages([received.key]);
@@ -1560,7 +1566,7 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
-          if (this.configService.get<Openai>('OPENAI').ENABLED && received?.message?.audioMessage) {
+          if (this.configService.get<Openai>('OPENAI').ENABLED && content?.audioMessage) {
             const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
               where: { instanceId: this.instanceId },
               include: { OpenaiCreds: true },
@@ -1568,7 +1574,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
             if (openAiDefaultSettings && openAiDefaultSettings.openaiCredsId && openAiDefaultSettings.speechToText) {
               (messageRaw.message as any).speechToText =
-                `[audio] ${await this.openaiService.speechToText(received, this)}`;
+                `[audio] ${await this.openaiService.speechToText({ ...received, message: content }, this)}`;
             }
           }
 
@@ -1613,7 +1619,7 @@ export class BaileysStartupService extends ChannelStartupService {
                     return;
                   }
 
-                  const message: any = received;
+                  const message: any = { ...received, message: content };
 
                   // Verificação adicional para garantir que há conteúdo de mídia real
                   const hasRealMedia = this.hasValidMediaContent(message);
@@ -1665,7 +1671,7 @@ export class BaileysStartupService extends ChannelStartupService {
             if (isMedia && this.localWebhook.webhookBase64) {
               try {
                 const buffer = await downloadMediaMessage(
-                  { key: received.key, message: received?.message },
+                  { key: received.key, message: content },
                   'buffer',
                   {},
                   { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
@@ -1676,7 +1682,7 @@ export class BaileysStartupService extends ChannelStartupService {
                 } else {
                   // retry to download media
                   const buffer = await downloadMediaMessage(
-                    { key: received.key, message: received?.message },
+                    { key: received.key, message: content },
                     'buffer',
                     {},
                     { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
@@ -5208,14 +5214,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private prepareMessage(message: WAMessage): Message {
     const keyAny = message.key as any;
 
-    // When a contact has disappearing messages enabled, WhatsApp wraps the
-    // real payload in an `ephemeralMessage` envelope. `getContentType` then
-    // reports `ephemeralMessage` and the actual content (text, media, etc.)
-    // stays buried, so downstream consumers never see a usable message and the
-    // event is effectively dropped (issue #2773). Unwrap the envelope so the
-    // message is processed as its inner type. Non-ephemeral messages are left
-    // untouched by the `?? message.message` fallback.
-    const content = message.message?.ephemeralMessage?.message ?? message.message;
+    const content = unwrapEphemeral(message.message);
 
     const messageRaw: any = {
       key: {
