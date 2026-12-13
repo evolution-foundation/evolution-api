@@ -85,7 +85,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
-import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
+import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { pickProxyUrl } from '@utils/proxyList';
@@ -131,6 +131,7 @@ import makeWASocket, {
   Product,
   proto,
   UserFacingSocketConfig,
+  WACallEvent,
   WAMediaUpload,
   WAMessage,
   WAMessageKey,
@@ -169,6 +170,13 @@ export interface ExtendedIMessageKey extends proto.IMessageKey {
   server_id?: string;
   isViewOnce?: boolean;
 }
+
+export type ChatRaw = {
+  remoteJid: string;
+  instanceId: string;
+  name?: string;
+  unreadMessages?: number;
+};
 
 const groupMetadataCache = new CacheService(new CacheEngine(configService, 'groups').getEngine());
 
@@ -333,6 +341,18 @@ export class BaileysStartupService extends ChannelStartupService {
     // is delayed.
     this.stateConnection = { state: 'close', statusReason: 401 };
 
+    await this.clearStoredCredentials();
+  }
+
+  /**
+   * Wipe the stored auth credentials and mark the instance as closed.
+   *
+   * Extracted from logoutInstance() so the loggedOut path in connectionUpdate()
+   * can reuse it. Leaving half-valid credentials behind is what makes an
+   * instance impossible to pair again: Baileys sees the stored identity and
+   * tries to re-authenticate instead of requesting a pairing QR code.
+   */
+  private async clearStoredCredentials() {
     const db = this.configService.get<Database>('DATABASE');
     const cache = this.configService.get<CacheConf>('CACHE');
     const provider = this.configService.get<ProviderSession>('PROVIDER');
@@ -364,6 +384,8 @@ export class BaileysStartupService extends ChannelStartupService {
       where: { id: this.instanceId },
       data: { connectionStatus: 'close' },
     });
+
+    this.instance.qrcode = { count: 0 };
   }
 
   public async getProfileName() {
@@ -520,12 +542,22 @@ export class BaileysStartupService extends ChannelStartupService {
       // This prevents infinite loop that blocks QR code generation
       const isInitialConnection = !this.instance.wuid && (this.instance.qrcode?.count ?? 0) === 0;
 
+      const recentStream515 = Date.now() - this._lastStream515At < BaileysStartupService.STREAM_515_RECONNECT_GRACE_MS;
+
       if (isInitialConnection) {
+        // Stored credentials rejected before any QR code: kept, they make Baileys retry them forever instead of
+        // asking for a new QR code. A logout right after a 515 restart is not a rejection (see the grace window).
+        if (statusCode === DisconnectReason.loggedOut && !recentStream515) {
+          this.logger.warn(
+            'Stored credentials were rejected (401) before a QR code was issued; clearing them so the next attempt can pair',
+          );
+          await this.clearStoredCredentials();
+        }
+
         this.logger.info('Initial connection closed, waiting for QR code generation...');
         return;
       }
 
-      const recentStream515 = Date.now() - this._lastStream515At < BaileysStartupService.STREAM_515_RECONNECT_GRACE_MS;
       const isLoggedIn = !!this.instance.authState?.state?.creds?.me?.id;
       const delayMs = reconnectDelayMs(statusCode, this.reconnectAttempts + 1, recentStream515, isLoggedIn);
 
@@ -764,11 +796,15 @@ export class BaileysStartupService extends ChannelStartupService {
           const response = await axios.get(this.localProxy?.host);
           const proxyUrl = pickProxyUrl(response.data);
           this.logger.info('Proxy url: ' + proxyUrl);
-          options = { agent: makeProxyAgent(proxyUrl), fetchAgent: makeProxyAgentUndici(proxyUrl) };
+          // Baileys uploads media through Node's native http/https (not fetch/Undici) on the Node
+          // runtime, and passes fetchAgent straight to http.request as its `agent`.
+          options = { agent: makeProxyAgent(proxyUrl), fetchAgent: makeProxyAgent(proxyUrl) };
         } catch (error) {
           this.logger.error(error);
         }
       } else {
+        // Baileys uploads media through Node's native http/https (not fetch/Undici) on the Node
+        // runtime, and passes fetchAgent straight to http.request as its `agent`.
         options = {
           agent: makeProxyAgent({
             host: this.localProxy.host,
@@ -777,7 +813,7 @@ export class BaileysStartupService extends ChannelStartupService {
             username: this.localProxy.username,
             password: this.localProxy.password,
           }),
-          fetchAgent: makeProxyAgentUndici({
+          fetchAgent: makeProxyAgent({
             host: this.localProxy.host,
             port: this.localProxy.port,
             protocol: this.localProxy.protocol,
@@ -836,6 +872,7 @@ export class BaileysStartupService extends ChannelStartupService {
     };
 
     this.endSession = false;
+    this.isDeleting = false;
 
     this.client = makeWASocket(socketConfig);
 
@@ -909,13 +946,13 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const existingChatIdSet = new Set(existingChatIds.map((chat) => chat.remoteJid));
 
-      const chatsToInsert = chats
+      const chatsToInsert: ChatRaw[] = chats
         .filter((chat) => !existingChatIdSet?.has(chat.id))
         .map((chat) => ({
           remoteJid: chat.id,
           instanceId: this.instanceId,
           name: chat.name,
-          unreadMessages: chat.unreadCount !== undefined ? chat.unreadCount : 0,
+          unreadMessages: chat.unreadCount ?? 0,
         }));
 
       this.sendDataWebhook(Events.CHATS_UPSERT, chatsToInsert);
@@ -933,8 +970,17 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       >[],
     ) => {
+      // Forward the state that changed (archived, pinned, unread count) along with the id, so webhook
+      // consumers learn when a chat is archived, pinned or read from the phone.
       const chatsRaw = chats.map((chat) => {
-        return { remoteJid: chat.id, instanceId: this.instanceId };
+        return {
+          remoteJid: chat.id,
+          instanceId: this.instanceId,
+          ...(typeof chat.archived === 'boolean' ? { archived: chat.archived } : {}),
+          // Baileys sends the pin timestamp, or null when the chat is unpinned.
+          ...('pinned' in chat ? { pinned: Number(chat.pinned ?? 0) } : {}),
+          ...(typeof chat.unreadCount === 'number' ? { unreadCount: chat.unreadCount } : {}),
+        };
       });
 
       this.sendDataWebhook(Events.CHATS_UPDATE, chatsRaw);
@@ -1151,7 +1197,7 @@ export class BaileysStartupService extends ChannelStartupService {
           contactsMapLidJid.set(contact.id, { jid });
         }
 
-        const chatsRaw: { remoteJid: string; remoteLid: string; instanceId: string; name?: string }[] = [];
+        const chatsRaw: (ChatRaw & { remoteLid: string })[] = [];
         const chatsRepository = new Set(
           (await this.prismaRepository.chat.findMany({ where: { instanceId: this.instanceId } })).map(
             (chat) => chat.remoteJid,
@@ -1184,7 +1230,13 @@ export class BaileysStartupService extends ChannelStartupService {
             remoteJid = chat.id;
           }
 
-          chatsRaw.push({ remoteJid, remoteLid, instanceId: this.instanceId, name: chat.name });
+          chatsRaw.push({
+            remoteJid,
+            remoteLid,
+            instanceId: this.instanceId,
+            name: chat.name,
+            unreadMessages: chat.unreadCount,
+          });
         }
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
@@ -2011,7 +2063,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
       groupMetadataUpdate.forEach((group) => {
         if (isJidGroup(group.id)) {
-          this.updateGroupMetadataCache(group.id);
+          // groupFetchAllParticipating emits the full metadata of every group here (on connect and on dirty
+          // notifications). Cache it as is instead of fetching each group again, which hits rate-overlimit
+          // on accounts with many groups. Partial updates (subject, settings) still refetch.
+          const isFullMetadata = Array.isArray(group.participants) && group.subject !== undefined;
+          this.updateGroupMetadataCache(group.id, isFullMetadata ? (group as GroupMetadata) : undefined);
         }
       });
     },
@@ -2143,6 +2199,23 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  /**
+   * Where to send the msgCall reply. A caller reached by LID is answered on their
+   * phone number when it is known (sent with the offer, or mapped), otherwise on
+   * the LID itself: a caller who has never messaged this number has no mapping yet,
+   * and a failed lookup is treated the same way.
+   */
+  private async callReplyJid(call: WACallEvent): Promise<string> {
+    if (!call.from.endsWith('@lid')) {
+      return call.from;
+    }
+    if (call.callerPn) {
+      return call.callerPn;
+    }
+    const mapped = await this.client.signalRepository.lidMapping.getPNForLID(call.from).catch(() => null);
+    return mapped || call.from;
+  }
+
   private eventHandler() {
     this.client.ev.process(async (events) => {
       this.eventProcessingQueue = this.eventProcessingQueue.then(async () => {
@@ -2159,12 +2232,14 @@ export class BaileysStartupService extends ChannelStartupService {
               }
 
               if (settings?.msgCall?.trim().length > 0 && call.status == 'offer') {
-                if (call.from.endsWith('@lid')) {
-                  call.from = await this.client.signalRepository.lidMapping.getPNForLID(call.from as string);
-                }
-                const msg = await this.client.sendMessage(call.from, { text: settings.msgCall });
+                // A failed reply must not drop the CALL webhook below or the rest of this batch.
+                try {
+                  const msg = await this.client.sendMessage(await this.callReplyJid(call), { text: settings.msgCall });
 
-                this.client.ev.emit('messages.upsert', { messages: [msg], type: 'notify' });
+                  this.client.ev.emit('messages.upsert', { messages: [msg], type: 'notify' });
+                } catch (error) {
+                  this.logger.warn(`msgCall not sent for call ${call.id}: ${error?.message ?? error}`);
+                }
               }
 
               this.sendDataWebhook(Events.CALL, call);
@@ -2200,6 +2275,19 @@ export class BaileysStartupService extends ChannelStartupService {
               const remotesJidMap: Record<string, number> = {};
 
               for (const event of payload) {
+                // Group receipts only arrive here, with delivery in `receiptTimestamp` and read in
+                // `readTimestamp`. One-to-one receipts also come through `messages.update`, already emitted.
+                if (isJidGroup(event.key.remoteJid)) {
+                  this.sendDataWebhook(Events.MESSAGES_UPDATE, {
+                    keyId: event.key.id,
+                    remoteJid: event.key.remoteJid,
+                    fromMe: event.key.fromMe,
+                    participant: event.receipt.userJid,
+                    status: typeof event.receipt.receiptTimestamp === 'number' ? 'DELIVERY_ACK' : 'READ',
+                    instanceId: this.instanceId,
+                  });
+                }
+
                 if (typeof event.key.remoteJid === 'string' && typeof event.receipt.readTimestamp === 'number') {
                   remotesJidMap[event.key.remoteJid] = event.receipt.readTimestamp;
                 }
@@ -4832,16 +4920,17 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   // Group
-  private async updateGroupMetadataCache(groupJid: string) {
+  private async updateGroupMetadataCache(groupJid: string, metadata?: GroupMetadata) {
     try {
-      const meta = await this.client.groupMetadata(groupJid);
-
       const cacheConf = this.configService.get<CacheConf>('CACHE');
 
-      if ((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED) {
-        this.logger.verbose(`Updating cache for group: ${groupJid}`);
-        await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
-      }
+      // Without a cache the fetched metadata would be thrown away, and each fetch counts against the rate limit.
+      if (!((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED)) return null;
+
+      const meta = metadata ?? (await this.client.groupMetadata(groupJid));
+
+      this.logger.verbose(`Updating cache for group: ${groupJid}`);
+      await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
 
       return meta;
     } catch (error) {

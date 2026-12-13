@@ -38,7 +38,7 @@ export const pusherSchema: JSONSchema7 = {
           minItems: 0,
           items: {
             type: 'string',
-            enum: EventController.events,
+            enum: EventController.acceptedEvents,
           },
         },
       },

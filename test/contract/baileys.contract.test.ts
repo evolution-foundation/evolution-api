@@ -1,14 +1,22 @@
 import { EventEmitter } from 'events';
+import http from 'http';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Fake WhatsApp socket shared with the mocked `makeWASocket` below.
-const socketRef = vi.hoisted(() => ({ current: null as any }));
+const socketRef = vi.hoisted(() => ({ current: null as any, config: null as any }));
 const emitMock = vi.hoisted(() => vi.fn(async () => undefined));
 const downloadMock = vi.hoisted(() => vi.fn(async () => Buffer.from('media-bytes')));
 
 vi.mock('baileys', async (importOriginal) => {
   const actual: any = await importOriginal();
-  return { ...actual, default: () => socketRef.current, downloadMediaMessage: downloadMock };
+  return {
+    ...actual,
+    default: (config: any) => {
+      socketRef.config = config;
+      return socketRef.current;
+    },
+    downloadMediaMessage: downloadMock,
+  };
 });
 
 vi.mock('@api/server.module', () => ({
@@ -54,6 +62,8 @@ function fakeSocket() {
     logout: vi.fn(async () => undefined),
     end: vi.fn(),
     signalRepository: { lidMapping: { getPNForLID: vi.fn() } },
+    rejectCall: vi.fn(async () => undefined),
+    groupMetadata: vi.fn(async (id: string) => ({ id, subject: 'Grupo', participants: [] })),
     // Feeds a batch of Baileys events to the handler the service registered via ev.process.
     emitEvents: async (events: Record<string, unknown>) => {
       for (const cb of processors) await cb(events);
@@ -428,6 +438,189 @@ describe('BaileysStartupService contract', () => {
         }),
       }),
     );
+  });
+
+  describe('connection lifecycle and events', () => {
+    const jid = ['5511', '900000003@s.whatsapp.net'].join('');
+    const group = ['120363', '000000001@g.us'].join('');
+    const settle = async () => {
+      await service.eventProcessingQueue;
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    const emitted = (event: string) =>
+      emitMock.mock.calls.map(([arg]: any) => arg).filter((arg) => arg.event === event);
+
+    it('pairs again after a logout: the QR count starts over and the 515 restart reconnects', async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+
+      await service.logoutInstance();
+      socket = fakeSocket();
+      socketRef.current = socket;
+      await service.connectToWhatsapp();
+
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.code).toBe('QR-2'));
+      expect(service.instance.qrcode.count).toBe(1);
+
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        socket.ws.emit('CB:stream:error', { tag: 'stream:error', attrs: { code: '515' } });
+        await socket.emitEvents({
+          'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode: 515 } } } },
+        });
+        await settle();
+        vi.advanceTimersByTime(3_000);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears the stored credentials when WhatsApp rejects them (401) before any QR code', async () => {
+      const authState = vi.mocked((await import('@utils/use-multi-file-auth-state-prisma')).default);
+      const before = authState.mock.results.length;
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } },
+      });
+      await settle();
+
+      const states = await Promise.all(authState.mock.results.slice(before).map((result: any) => result.value));
+      expect(states.some((state: any) => state.removeCreds.mock.calls.length > 0)).toBe(true);
+    });
+
+    it('gives Baileys an http(s) agent for media uploads through a proxy', async () => {
+      prismaRef.current.proxy.findUnique = vi.fn(async () => ({
+        enabled: true,
+        host: '127.0.0.1',
+        port: '3128',
+        protocol: 'http',
+        username: '',
+        password: '',
+      }));
+      socket = fakeSocket();
+      socketRef.current = socket;
+      await service.connectToWhatsapp();
+
+      expect(socketRef.config.agent).toBeInstanceOf(http.Agent);
+      expect(socketRef.config.fetchAgent).toBeInstanceOf(http.Agent);
+    });
+
+    it('emits delivery and read receipts of group messages', async () => {
+      await socket.emitEvents({
+        'message-receipt.update': [
+          {
+            key: { id: 'G-1', remoteJid: group, fromMe: true },
+            receipt: { userJid: jid, receiptTimestamp: 1700000000 },
+          },
+          { key: { id: 'G-1', remoteJid: group, fromMe: true }, receipt: { userJid: jid, readTimestamp: 1700000001 } },
+        ],
+      });
+      await settle();
+
+      expect(emitted('messages.update').map((call) => call.data.status)).toEqual(['DELIVERY_ACK', 'READ']);
+      expect(emitted('messages.update')[0].data).toEqual(
+        expect.objectContaining({ keyId: 'G-1', remoteJid: group, participant: jid }),
+      );
+    });
+
+    it('keeps the unread count of chats from the history sync', async () => {
+      await socket.emitEvents({
+        'messaging-history.set': { chats: [{ id: jid, unreadCount: 3 }], contacts: [], messages: [], isLatest: true },
+      });
+      await settle();
+
+      expect(emitted('chats.set')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, unreadMessages: 3 })]);
+    });
+
+    it('forwards archived, pinned and unread state in chats.update', async () => {
+      await socket.emitEvents({ 'chats.update': [{ id: jid, archived: true, pinned: 1700000000, unreadCount: 0 }] });
+      await settle();
+
+      expect(emitted('chats.update')[0].data).toEqual([
+        expect.objectContaining({ remoteJid: jid, archived: true, pinned: 1700000000, unreadCount: 0 }),
+      ]);
+    });
+
+    const withGroupCache = () => {
+      const get = service.configService.get.bind(service.configService);
+      vi.spyOn(service.configService, 'get').mockImplementation((key: string) =>
+        key === 'CACHE' ? { ...get(key), LOCAL: { ENABLED: true, TTL: 60 } } : get(key),
+      );
+    };
+
+    it('caches full group metadata from groups.update without fetching the group again', async () => {
+      withGroupCache();
+      await socket.emitEvents({
+        'groups.update': [{ id: group, subject: 'Grupo', participants: [{ id: jid, admin: null }] }],
+      });
+      await settle();
+      expect(socket.groupMetadata).not.toHaveBeenCalled();
+
+      await socket.emitEvents({ 'groups.update': [{ id: group, subject: 'Novo nome' }] });
+      await settle();
+      expect(socket.groupMetadata).toHaveBeenCalledWith(group);
+    });
+
+    it('does not fetch group metadata on a group update when there is no cache to keep it', async () => {
+      await socket.emitEvents({ 'groups.update': [{ id: group, subject: 'Novo nome' }] });
+      await settle();
+
+      expect(socket.groupMetadata).not.toHaveBeenCalled();
+    });
+
+    it('does not emit receipts of one-to-one messages twice', async () => {
+      await socket.emitEvents({
+        'message-receipt.update': [
+          { key: { id: 'P-1', remoteJid: jid, fromMe: true }, receipt: { userJid: jid, receiptTimestamp: 1700000000 } },
+          { key: { id: 'P-1', remoteJid: jid, fromMe: true }, receipt: { userJid: jid, playedTimestamp: 1700000001 } },
+        ],
+      });
+      await settle();
+
+      expect(emitted('messages.update')).toHaveLength(0);
+    });
+
+    it('tells webhook consumers when a chat is unpinned', async () => {
+      await socket.emitEvents({ 'chats.update': [{ id: jid, pinned: null }] });
+      await settle();
+
+      expect(emitted('chats.update')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, pinned: 0 })]);
+    });
+
+    it('keeps sending unreadMessages 0 in chats.upsert when WhatsApp sends no count', async () => {
+      await socket.emitEvents({ 'chats.upsert': [{ id: jid }] });
+      await settle();
+
+      expect(emitted('chats.upsert')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, unreadMessages: 0 })]);
+    });
+
+    it('keeps the stored credentials on the logout that follows a 515 restart before any QR code', async () => {
+      const authState = vi.mocked((await import('@utils/use-multi-file-auth-state-prisma')).default);
+      const before = authState.mock.results.length;
+      socket.ws.emit('CB:stream:error', { tag: 'stream:error', attrs: { code: '515' } });
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } },
+      });
+      await settle();
+
+      const states = await Promise.all(authState.mock.results.slice(before).map((result: any) => result.value));
+      expect(states.every((state: any) => state.removeCreds.mock.calls.length === 0)).toBe(true);
+    });
+
+    it('answers a call from an unmapped LID on the LID and still emits the CALL event', async () => {
+      prismaRef.current.setting.findUnique = vi.fn(async () => ({ msgCall: 'Não atendo ligações', rejectCall: false }));
+      socket.signalRepository.lidMapping.getPNForLID = vi.fn(async () => {
+        throw new Error('no mapping');
+      });
+
+      await socket.emitEvents({ call: [{ id: 'CALL-1', from: '123456789@lid', status: 'offer' }] });
+      await settle();
+
+      expect(socket.sendMessage).toHaveBeenCalledWith('123456789@lid', { text: 'Não atendo ligações' });
+      expect(emitted('call')).toHaveLength(1);
+    });
   });
 
   // Known bug: prepareMessage() flattens extendedTextMessage into `conversation` and deletes it,
