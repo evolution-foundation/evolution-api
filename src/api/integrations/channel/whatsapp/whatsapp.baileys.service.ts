@@ -3295,9 +3295,10 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private isAnimatedWebp(buffer: Buffer): boolean {
-    if (buffer.length < 12) return false;
+    if (buffer.length < 21) return false;
 
-    return buffer.indexOf(Buffer.from('ANIM')) !== -1;
+    // Only the extended format (VP8X) can animate, and it says so in its animation flag (0x02).
+    return buffer.toString('ascii', 12, 16) === 'VP8X' && (buffer[20] & 0x02) !== 0;
   }
 
   private isAnimated(image: string, buffer: Buffer): boolean {
