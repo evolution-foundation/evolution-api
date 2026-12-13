@@ -23,6 +23,7 @@ import { Events, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
 import { createJid } from '@utils/createJid';
+import { detectAudioType } from '@utils/detectAudioType';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
 import axios from 'axios';
@@ -857,7 +858,7 @@ export class BusinessStartupService extends ChannelStartupService {
             fromMe: this.isCloudApiStatusFromMe(item, received),
           };
           if (settings?.groups_ignore && key.remoteJid.includes('@g.us')) {
-            return;
+            continue;
           }
           if (key.remoteJid !== 'status@broadcast' && !key?.remoteJid?.match(/(:\d+)/)) {
             const findMessage = await this.prismaRepository.message.findFirst({
@@ -871,7 +872,7 @@ export class BusinessStartupService extends ChannelStartupService {
             });
 
             if (!findMessage) {
-              return;
+              continue;
             }
 
             const findMessageKey: any = findMessage?.key ?? {};
@@ -907,7 +908,7 @@ export class BusinessStartupService extends ChannelStartupService {
                 );
               }
 
-              return;
+              continue;
             }
 
             const message: any = {
@@ -1125,7 +1126,9 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['media']) {
-          const isImage = message['mimetype']?.startsWith('image/');
+          // `mimeTypes.lookup()` returns `false`, not `undefined`, when the URL has no file
+          // extension, and optional chaining only guards `null` and `undefined`.
+          const isImage = typeof message['mimetype'] === 'string' && message['mimetype'].startsWith('image/');
 
           content = {
             messaging_product: 'whatsapp',
@@ -1481,7 +1484,12 @@ export class BusinessStartupService extends ChannelStartupService {
         prepareMedia.id = audio;
         prepareMedia.type = 'link';
       } else if (audio && !file) {
-        mimetype = mimeTypes.lookup(prepareMedia.fileName);
+        // The base64 body carries no name or type, so use the real container instead of a fixed .mp3:
+        // Ogg/Opus voice notes uploaded as audio/mpeg are accepted by Meta but never delivered.
+        const audioType = detectAudioType(Buffer.from(audio.slice(0, 64), 'base64'));
+        prepareMedia.fileName = `${hash}.${audioType.extension}`;
+        prepareMedia.mimetype = audioType.mimetype;
+        mimetype = audioType.mimetype;
         const id = await this.getIdMedia(prepareMedia);
         prepareMedia.id = id;
         prepareMedia.type = 'id';
