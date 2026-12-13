@@ -16,11 +16,8 @@ function isOggOpus(buffer: Buffer): boolean {
 }
 
 /**
- * Detects the container of an audio buffer from its magic bytes, limited to the
- * formats the WhatsApp Cloud API accepts (ogg/opus, mp3, aac, m4a, amr).
- * Meta only accepts Ogg with the Opus codec ("base audio/ogg not supported"), so Opus is
- * labelled with its codec, while other Ogg codecs (e.g. Vorbis) and unknown content fall
- * back to audio/mpeg, which was the previous behaviour.
+ * Detects the container of an audio buffer from its magic bytes, limited to the formats the Cloud API
+ * accepts. Meta takes Ogg only with Opus, so other Ogg codecs and unknown content fall back to audio/mpeg.
  */
 export function detectAudioType(buffer: Buffer): AudioType {
   if (!buffer || buffer.length < 4) return MPEG;
