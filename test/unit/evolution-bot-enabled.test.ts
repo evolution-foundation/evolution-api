@@ -19,7 +19,11 @@ function buildController(env: string | undefined) {
   vi.spyOn(configService, 'get').mockImplementation((key) => (key === 'EVOLUTIONBOT' ? fresh.get(key) : original(key)));
 
   const findFirst = vi.fn().mockResolvedValue(null);
-  const prisma = { evolutionBot: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) }, evolutionBotSetting: { findFirst }, integrationSession: { findFirst: vi.fn().mockResolvedValue(null) } };
+  const prisma = {
+    evolutionBot: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
+    evolutionBotSetting: { findFirst },
+    integrationSession: { findFirst: vi.fn().mockResolvedValue(null) },
+  };
   const controller = new EvolutionBotController({} as any, prisma as any, {} as any);
   return { controller, findFirst };
 }
