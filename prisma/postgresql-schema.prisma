@@ -180,6 +180,8 @@ model Message {
 
   @@index([instanceId])
   @@index([instanceId, chatwootMessageId])
+  // Expression indexes on "key" (id, remoteJid, remoteJidAlt) are created in the migrations:
+  // Prisma cannot declare them here.
 }
 
 model MessageUpdate {
