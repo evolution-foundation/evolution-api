@@ -110,6 +110,22 @@ describe('ChatwootService.createConversation', () => {
   });
 });
 
+describe('ChatwootService.createConversation in a group', () => {
+  it('handles a LID participant that comes without participantAlt', async () => {
+    const { service, waInstance } = buildService();
+    const group = ['120363', '000000002@g.us'].join('');
+    (waInstance as any).client = { groupMetadata: vi.fn(async () => ({ subject: 'Grupo' })) };
+    vi.spyOn(service, 'findContact').mockResolvedValue(null);
+
+    const conversationId = await service.createConversation(instance, {
+      key: { id: 'G-LID-1', remoteJid: group, fromMe: false, addressingMode: 'lid', participant: lid },
+      pushName: 'Maria',
+    });
+
+    expect(conversationId).toBe(99);
+  });
+});
+
 describe('ChatwootService.resolveLidToPhone', () => {
   it('does not take the LID digits stored as phone_number for a WhatsApp number', async () => {
     const { service, client } = buildService();
