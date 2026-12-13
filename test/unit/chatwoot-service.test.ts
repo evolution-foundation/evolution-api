@@ -111,11 +111,12 @@ describe('ChatwootService.createConversation', () => {
 });
 
 describe('ChatwootService.createConversation in a group', () => {
-  it('handles a LID participant that comes without participantAlt', async () => {
+  it('creates the LID participant of a group message that comes without participantAlt', async () => {
     const { service, waInstance } = buildService();
     const group = ['120363', '000000002@g.us'].join('');
     (waInstance as any).client = { groupMetadata: vi.fn(async () => ({ subject: 'Grupo' })) };
     vi.spyOn(service, 'findContact').mockResolvedValue(null);
+    const createContact = vi.spyOn(service, 'createContact');
 
     const conversationId = await service.createConversation(instance, {
       key: { id: 'G-LID-1', remoteJid: group, fromMe: false, addressingMode: 'lid', participant: lid },
@@ -123,6 +124,7 @@ describe('ChatwootService.createConversation in a group', () => {
     });
 
     expect(conversationId).toBe(99);
+    expect(createContact).toHaveBeenCalledWith(instance, lid.split('@')[0], 7, false, 'Maria', null, lid);
   });
 });
 
