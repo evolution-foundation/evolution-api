@@ -2821,9 +2821,14 @@ export class ChatwootService {
       const lidIdentifier = this.normalizeJidIdentifier(remoteJid);
       const contact = await this.findContactByIdentifier(instance, lidIdentifier);
 
-      if (contact && contact.phone_number) {
+      // Contacts created from a LID carry the LID digits as phone_number.
+      // That is not a WhatsApp number and must not be used as one.
+      const lidDigits = remoteJid.split('@')[0].split(':')[0];
+      const phoneDigits = contact?.phone_number?.replace(/\D/g, '');
+
+      if (phoneDigits && phoneDigits !== lidDigits) {
         // Converte +554498860240 → 554498860240@s.whatsapp.net
-        const phoneNumber = contact.phone_number.replace('+', '') + '@s.whatsapp.net';
+        const phoneNumber = phoneDigits + '@s.whatsapp.net';
         this.saveLidMapping(remoteJid, phoneNumber);
         this.logger.verbose(`LID resolved from database: ${remoteJid} → ${phoneNumber}`);
         return phoneNumber;
