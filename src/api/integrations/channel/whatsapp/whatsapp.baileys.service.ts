@@ -982,7 +982,8 @@ export class BaileysStartupService extends ChannelStartupService {
           remoteJid: chat.id,
           instanceId: this.instanceId,
           ...(typeof chat.archived === 'boolean' ? { archived: chat.archived } : {}),
-          ...(chat.pinned !== undefined && chat.pinned !== null ? { pinned: Number(chat.pinned) } : {}),
+          // Baileys sends the pin timestamp, or null when the chat is unpinned.
+          ...('pinned' in chat ? { pinned: Number(chat.pinned ?? 0) } : {}),
           ...(typeof chat.unreadCount === 'number' ? { unreadCount: chat.unreadCount } : {}),
         };
       });
