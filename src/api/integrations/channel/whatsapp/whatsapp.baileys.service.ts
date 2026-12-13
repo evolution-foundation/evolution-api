@@ -796,14 +796,14 @@ export class BaileysStartupService extends ChannelStartupService {
           const response = await axios.get(this.localProxy?.host);
           const proxyUrl = pickProxyUrl(response.data);
           this.logger.info('Proxy url: ' + proxyUrl);
-          // Baileys rc13 uploads media through Node's native http/https (not fetch/Undici) on the Node
+          // Baileys uploads media through Node's native http/https (not fetch/Undici) on the Node
           // runtime, and passes fetchAgent straight to http.request as its `agent`.
           options = { agent: makeProxyAgent(proxyUrl), fetchAgent: makeProxyAgent(proxyUrl) };
         } catch (error) {
           this.logger.error(error);
         }
       } else {
-        // Baileys rc13 uploads media through Node's native http/https (not fetch/Undici) on the Node
+        // Baileys uploads media through Node's native http/https (not fetch/Undici) on the Node
         // runtime, and passes fetchAgent straight to http.request as its `agent`.
         options = {
           agent: makeProxyAgent({
