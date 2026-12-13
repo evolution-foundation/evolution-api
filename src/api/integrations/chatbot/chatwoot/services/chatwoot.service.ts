@@ -57,6 +57,9 @@ export class ChatwootService {
   private lidToPhoneMap: Map<string, { phone: string; timestamp: number }> = new Map();
   private readonly LID_CACHE_TTL_MS = 3600000; // 1 hora
 
+  // Chatwoot URLs whose conversation filter does not accept contact_id (versions before 2026-06)
+  private readonly contactFilterUnsupported = new Set<string>();
+
   constructor(
     private readonly waMonitor: WAMonitoringService,
     private readonly configService: ConfigService,
@@ -324,7 +327,8 @@ export class ChatwootService {
           avatar_url: avatar_url,
         };
 
-        if ((jid && jid.includes('@')) || !jid) {
+        // A LID is not a phone number: such a contact is known by its identifier only.
+        if (((jid && jid.includes('@')) || !jid) && !jid?.endsWith('@lid')) {
           data['phone_number'] = `+${phoneNumber}`;
         }
       } else {
@@ -346,7 +350,9 @@ export class ChatwootService {
         return null;
       }
 
-      const findContact = await this.findContact(instance, phoneNumber);
+      const findContact = jid?.endsWith('@lid')
+        ? await this.findContactByIdentifier(instance, jid)
+        : await this.findContact(instance, phoneNumber);
 
       const contactId = findContact?.id;
 
@@ -441,42 +447,44 @@ export class ChatwootService {
       return null;
     }
 
-    // Direct search by query (q) - most common way to search by identifier/email/phone
-    const contact = (await (client as any).get('contacts/search', {
-      params: {
-        q: identifier,
-        sort: 'name',
-      },
-    })) as any;
+    // ChatwootClient has no generic get/post, so go through the SDK's search and
+    // the filter endpoint, as findContact does. Search matches partially (name,
+    // phone, email, identifier), so only an exact identifier match counts. The
+    // provider is read once: this service is shared by every instance, and
+    // this.provider can change during the awaits below.
+    const { accountId } = this.provider;
+    const config = this.getClientCwConfig();
 
-    if (contact && contact.data && contact.data.payload && contact.data.payload.length > 0) {
-      return contact.data.payload[0];
+    try {
+      const searched = (await client.contacts.search({ accountId, q: identifier })) as any;
+      const found = searched?.payload?.find((contact) => contact.identifier === identifier);
+      if (found) {
+        return found;
+      }
+    } catch (error) {
+      this.logger.error(`Error searching contact by identifier: ${error}`);
     }
 
-    // Fallback for older API versions or different response structures
-    if (contact && contact.payload && contact.payload.length > 0) {
-      return contact.payload[0];
-    }
-
-    // Try search by attribute
-    const contactByAttr = (await (client as any).post('contacts/filter', {
-      payload: [
-        {
-          attribute_key: 'identifier',
-          filter_operator: 'equal_to',
-          values: [identifier],
-          query_operator: null,
+    try {
+      const filtered = (await chatwootRequest(config, {
+        method: 'POST',
+        url: `/api/v1/accounts/${accountId}/contacts/filter`,
+        body: {
+          payload: [
+            {
+              attribute_key: 'identifier',
+              filter_operator: 'equal_to',
+              values: [identifier],
+              query_operator: null,
+            },
+          ],
         },
-      ],
-    })) as any;
-
-    if (contactByAttr && contactByAttr.payload && contactByAttr.payload.length > 0) {
-      return contactByAttr.payload[0];
-    }
-
-    // Check inside data property if using axios interceptors wrapper
-    if (contactByAttr && contactByAttr.data && contactByAttr.data.payload && contactByAttr.data.payload.length > 0) {
-      return contactByAttr.data.payload[0];
+      })) as any;
+      if (filtered?.payload?.length > 0) {
+        return filtered.payload[0];
+      }
+    } catch (error) {
+      this.logger.error(`Error filtering contact by identifier: ${error}`);
     }
 
     return null;
@@ -639,7 +647,9 @@ export class ChatwootService {
   public async createConversation(instance: InstanceDto, body: any) {
     const isLid = body.key.addressingMode === 'lid';
     const isGroup = body.key.remoteJid.endsWith('@g.us');
-    let phoneNumber = isLid && !isGroup ? body.key.remoteJidAlt : body.key.remoteJid;
+    // remoteJidAlt is missing when WhatsApp did not send the phone number with a
+    // LID message; keep the LID rather than undefined until it can be resolved.
+    let phoneNumber = isLid && !isGroup ? body.key.remoteJidAlt || body.key.remoteJid : body.key.remoteJid;
     const { remoteJid } = body.key;
 
     // CORREÇÃO LID: Resolve LID para número normal antes de processar
@@ -662,6 +672,10 @@ export class ChatwootService {
       }
     }
 
+    // A LID that could not be resolved is not a phone number: such a contact is
+    // looked up by identifier only, never by phone.
+    const unresolvedLid = phoneNumber.endsWith('@lid');
+
     // Usa phoneNumber como base para cache (não o LID)
     const cacheKey = `${instance.instanceName}:createConversation-${phoneNumber}`;
     const lockKey = `${instance.instanceName}:lock:createConversation-${phoneNumber}`;
@@ -671,8 +685,21 @@ export class ChatwootService {
 
     try {
       // Processa atualização de contatos já criados @lid
-      if (phoneNumber && remoteJid && !isGroup) {
+      if (phoneNumber && remoteJid && !isGroup && !unresolvedLid) {
         const contact = await this.findContact(instance, phoneNumber.split('@')[0]);
+
+        // A contact created while only the LID was known has no phone number;
+        // give it the phone number now instead of creating a second contact.
+        if (!contact && remoteJid.endsWith('@lid')) {
+          const lidContact = await this.findContactByIdentifier(instance, remoteJid);
+          if (lidContact) {
+            await this.updateContact(instance, lidContact.id, {
+              identifier: phoneNumber,
+              phone_number: `+${phoneNumber.split('@')[0]}`,
+            });
+          }
+        }
+
         if (contact && contact.identifier !== remoteJid) {
           this.logger.verbose(
             `Identifier needs update: (contact.identifier: ${contact.identifier}, phoneNumber: ${phoneNumber}, body.key.remoteJidAlt: ${remoteJid}`,
@@ -762,36 +789,40 @@ export class ChatwootService {
           const group = await this.waMonitor.waInstances[instance.instanceName].client.groupMetadata(chatId);
           this.logger.verbose(`Group metadata: JID:${group.JID} - Subject:${group?.subject || group?.Name}`);
 
-          const participantJid = isLid && !body.key.fromMe ? body.key.participantAlt : body.key.participant;
+          const participantJid =
+            isLid && !body.key.fromMe ? body.key.participantAlt || body.key.participant : body.key.participant;
           nameContact = `${group.subject} (GROUP)`;
 
-          const picture_url = await this.waMonitor.waInstances[instance.instanceName].profilePicture(
-            participantJid.split('@')[0],
-          );
-          this.logger.verbose(`Participant profile picture URL: ${JSON.stringify(picture_url)}`);
+          const participantId = participantJid?.split('@')?.[0];
 
-          const findParticipant = await this.findContact(instance, participantJid.split('@')[0]);
+          // An outgoing message's participant is the account owner and its pushName the owner's own name.
+          if (!body.key.fromMe && participantId) {
+            const picture_url = await this.waMonitor.waInstances[instance.instanceName].profilePicture(participantId);
+            this.logger.verbose(`Participant profile picture URL: ${JSON.stringify(picture_url)}`);
 
-          if (findParticipant) {
-            this.logger.verbose(
-              `Found participant: ID:${findParticipant.id} - Name: ${findParticipant.name} - identifier: ${findParticipant.identifier}`,
-            );
-            if (!findParticipant.name || findParticipant.name === chatId) {
-              await this.updateContact(instance, findParticipant.id, {
-                name: body.pushName,
-                avatar_url: picture_url.profilePictureUrl || null,
-              });
+            const findParticipant = await this.findContact(instance, participantId);
+
+            if (findParticipant) {
+              this.logger.verbose(
+                `Found participant: ID:${findParticipant.id} - Name: ${findParticipant.name} - identifier: ${findParticipant.identifier}`,
+              );
+              if (!findParticipant.name || findParticipant.name === chatId) {
+                await this.updateContact(instance, findParticipant.id, {
+                  name: body.pushName,
+                  avatar_url: picture_url.profilePictureUrl || null,
+                });
+              }
+            } else {
+              await this.createContact(
+                instance,
+                participantId.split(':')[0],
+                filterInbox.id,
+                false,
+                body.pushName,
+                picture_url.profilePictureUrl || null,
+                participantJid,
+              );
             }
-          } else {
-            await this.createContact(
-              instance,
-              participantJid.split('@')[0].split(':')[0],
-              filterInbox.id,
-              false,
-              body.pushName,
-              picture_url.profilePictureUrl || null,
-              participantJid,
-            );
           }
         }
 
@@ -799,7 +830,9 @@ export class ChatwootService {
         this.logger.verbose(`Contact profile picture URL: ${JSON.stringify(picture_url)}`);
 
         this.logger.verbose(`Searching contact for: ${chatId}`);
-        let contact = await this.findContact(instance, chatId);
+        let contact = unresolvedLid
+          ? await this.findContactByIdentifier(instance, phoneNumber)
+          : await this.findContact(instance, chatId);
 
         if (contact) {
           this.logger.verbose(`Found contact: ID:${contact.id} - Name:${contact.name}`);
@@ -839,10 +872,7 @@ export class ChatwootService {
         const contactId = contact?.payload?.id || contact?.payload?.contact?.id || contact?.id;
         this.logger.verbose(`Contact ID: ${contactId}`);
 
-        const contactConversations = (await client.contacts.listConversations({
-          accountId: this.provider.accountId,
-          id: contactId,
-        })) as any;
+        const contactConversations = await this.listContactConversationsInInbox(client, contactId, filterInbox.id);
 
         if (!contactConversations || !contactConversations.payload) {
           this.logger.error(`No conversations found or payload is undefined`);
@@ -1013,6 +1043,63 @@ export class ChatwootService {
     return message;
   }
 
+  /**
+   * Lists the contact's conversations in a single inbox, most recent activity first.
+   *
+   * The contact conversations endpoint returns at most 20 conversations across all inboxes,
+   * so a contact present in more than 20 inboxes (e.g. a group shared by many instances)
+   * may not have its conversation for this inbox in the list, and a duplicate gets created.
+   * Filtering by contact_id and inbox_id avoids that. Chatwoot versions without the
+   * contact_id filter fall back to the old endpoint.
+   */
+  private async listContactConversationsInInbox(
+    client: ChatwootClient,
+    contactId: number | string,
+    inboxId: number | string,
+  ): Promise<{ payload: any[] } | null> {
+    const providerUrl = this.provider.url;
+
+    if (!this.contactFilterUnsupported.has(providerUrl)) {
+      try {
+        const filtered = (await client.conversations.filter({
+          accountId: this.provider.accountId,
+          payload: [
+            {
+              attribute_key: 'contact_id',
+              filter_operator: 'equal_to',
+              values: [Number(contactId)],
+              query_operator: 'and',
+            },
+            {
+              attribute_key: 'inbox_id',
+              filter_operator: 'equal_to',
+              values: [Number(inboxId)],
+            },
+          ] as any,
+        })) as any;
+
+        if (filtered?.payload) {
+          return filtered;
+        }
+      } catch (error) {
+        const status = error?.status;
+        if (status === 400 || status === 422) {
+          this.logger.warn(
+            `Chatwoot at ${providerUrl} does not support filtering conversations by contact_id, using contact conversations endpoint`,
+          );
+          this.contactFilterUnsupported.add(providerUrl);
+        } else {
+          this.logger.error(`Error filtering conversations by contact and inbox: ${error}`);
+        }
+      }
+    }
+
+    return (await client.contacts.listConversations({
+      accountId: this.provider.accountId,
+      id: Number(contactId),
+    })) as any;
+  }
+
   public async getOpenConversationByContact(
     instance: InstanceDto,
     inbox: inbox,
@@ -1025,13 +1112,10 @@ export class ChatwootService {
       return null;
     }
 
-    const conversations = (await client.contacts.listConversations({
-      accountId: this.provider.accountId,
-      id: contact.id,
-    })) as any;
+    const conversations = await this.listContactConversationsInInbox(client, contact.id, inbox.id);
 
     return (
-      conversations.payload.find(
+      conversations?.payload?.find(
         (conversation) => conversation.inbox_id === inbox.id && conversation.status === 'open',
       ) || undefined
     );
@@ -2240,6 +2324,17 @@ export class ChatwootService {
           return;
         }
 
+        if (body.key.id && this.isImportHistoryAvailable()) {
+          const sourceId = 'WAID:' + body.key.id;
+          const messageAlreadySaved = await chatwootImport.getExistingSourceIds([sourceId], getConversation);
+          if (messageAlreadySaved) {
+            if (messageAlreadySaved.size > 0) {
+              this.logger.warn('Message already saved on chatwoot');
+              return;
+            }
+          }
+        }
+
         const messageType = body.key.fromMe ? 'outgoing' : 'incoming';
 
         if (isMedia) {
@@ -2784,9 +2879,14 @@ export class ChatwootService {
       const lidIdentifier = this.normalizeJidIdentifier(remoteJid);
       const contact = await this.findContactByIdentifier(instance, lidIdentifier);
 
-      if (contact && contact.phone_number) {
+      // Contacts created from a LID carry the LID digits as phone_number.
+      // That is not a WhatsApp number and must not be used as one.
+      const lidDigits = remoteJid.split('@')[0].split(':')[0];
+      const phoneDigits = contact?.phone_number?.replace(/\D/g, '');
+
+      if (phoneDigits && phoneDigits !== lidDigits) {
         // Converte +554498860240 → 554498860240@s.whatsapp.net
-        const phoneNumber = contact.phone_number.replace('+', '') + '@s.whatsapp.net';
+        const phoneNumber = phoneDigits + '@s.whatsapp.net';
         this.saveLidMapping(remoteJid, phoneNumber);
         this.logger.verbose(`LID resolved from database: ${remoteJid} → ${phoneNumber}`);
         return phoneNumber;
