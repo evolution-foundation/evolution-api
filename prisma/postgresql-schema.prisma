@@ -112,6 +112,10 @@ model Instance {
   N8nSetting              N8nSetting[]
   Evoai                   Evoai[]
   EvoaiSetting            EvoaiSetting?
+
+  @@index([clientName])
+  @@index([token])
+  @@index([number])
 }
 
 model Session {

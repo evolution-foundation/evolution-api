@@ -112,6 +112,10 @@ model Instance {
   Evoai                   Evoai[]
   EvoaiSetting            EvoaiSetting?
   Pusher                  Pusher?
+
+  @@index([clientName])
+  @@index([token])
+  @@index([number])
 }
 
 model Session {
