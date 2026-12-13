@@ -542,16 +542,12 @@ export class BaileysStartupService extends ChannelStartupService {
       // This prevents infinite loop that blocks QR code generation
       const isInitialConnection = !this.instance.wuid && (this.instance.qrcode?.count ?? 0) === 0;
 
+      const recentStream515 = Date.now() - this._lastStream515At < BaileysStartupService.STREAM_515_RECONNECT_GRACE_MS;
+
       if (isInitialConnection) {
-        // A loggedOut here means the credentials we had stored were rejected
-        // before any QR code could be issued. Returning without clearing them
-        // makes the instance permanently unpairable: on every later attempt
-        // Baileys finds the stored identity (`me` / `account`), tries to
-        // re-authenticate with it instead of asking for a pairing code, gets
-        // another 401, and comes back here. The instance loops forever with
-        // `hasQr: false` and /instance/connect keeps returning an empty code,
-        // so the QR dialog spins and the phone reports a network problem.
-        if (statusCode === DisconnectReason.loggedOut) {
+        // Stored credentials rejected before any QR code: kept, they make Baileys retry them forever instead of
+        // asking for a new QR code. A logout right after a 515 restart is not a rejection (see the grace window).
+        if (statusCode === DisconnectReason.loggedOut && !recentStream515) {
           this.logger.warn(
             'Stored credentials were rejected (401) before a QR code was issued; clearing them so the next attempt can pair',
           );
@@ -562,7 +558,6 @@ export class BaileysStartupService extends ChannelStartupService {
         return;
       }
 
-      const recentStream515 = Date.now() - this._lastStream515At < BaileysStartupService.STREAM_515_RECONNECT_GRACE_MS;
       const isLoggedIn = !!this.instance.authState?.state?.creds?.me?.id;
       const delayMs = reconnectDelayMs(statusCode, this.reconnectAttempts + 1, recentStream515, isLoggedIn);
 
