@@ -55,7 +55,14 @@ describe('BaileysStartupService.getBase64FromMediaMessage', () => {
       key: { id: 'DOC1', remoteJid, fromMe: false },
       message: proto.Message.fromObject({
         documentWithCaptionMessage: {
-          message: { documentMessage: { mimetype: 'application/pdf', fileName: 'invoice.pdf', caption: 'invoice' } },
+          message: {
+            documentMessage: {
+              mimetype: 'application/pdf',
+              fileName: 'invoice.pdf',
+              caption: 'invoice',
+              mediaKey: new Uint8Array(32),
+            },
+          },
         },
       }),
     };
