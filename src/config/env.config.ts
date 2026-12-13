@@ -10,6 +10,7 @@ export type HttpServer = {
   URL: string;
   DISABLE_DOCS: boolean;
   DISABLE_MANAGER: boolean;
+  KEEPALIVE_TIMEOUT: number;
 };
 
 export type HttpMethods = 'POST' | 'GET' | 'PUT' | 'DELETE';
@@ -328,6 +329,7 @@ export type Pusher = { ENABLED: boolean; GLOBAL?: GlobalPusher; EVENTS: EventsPu
 export type ConfigSessionPhone = { CLIENT: string; NAME: string };
 export type Baileys = { VERSION?: string };
 export type QrCode = { LIMIT: number; COLOR: string };
+export type EvolutionBot = { ENABLED: boolean };
 export type Typebot = { ENABLED: boolean; API_VERSION: string; SEND_MEDIA_BASE64: boolean };
 export type Chatwoot = {
   ENABLED: boolean;
@@ -427,6 +429,7 @@ export interface Env {
   CONFIG_SESSION_PHONE: ConfigSessionPhone;
   BAILEYS: Baileys;
   QRCODE: QrCode;
+  EVOLUTIONBOT: EvolutionBot;
   TYPEBOT: Typebot;
   CHATWOOT: Chatwoot;
   OPENAI: Openai;
@@ -470,6 +473,10 @@ export class ConfigService {
   }
 
   private envProcess(): Env {
+    // Must exceed the idle timeout of pooled clients (Go net/http: 90 s) so the client closes idle sockets first.
+    // Only positive integers are accepted; 0 would disable the timeout and negatives break headersTimeout.
+    const keepAliveTimeout = Number.parseInt(process.env?.SERVER_KEEPALIVE_TIMEOUT);
+
     return {
       SERVER: {
         NAME: process.env?.SERVER_NAME || 'evolution',
@@ -478,6 +485,7 @@ export class ConfigService {
         URL: process.env.SERVER_URL,
         DISABLE_DOCS: process.env?.SERVER_DISABLE_DOCS === 'true',
         DISABLE_MANAGER: process.env?.SERVER_DISABLE_MANAGER === 'true',
+        KEEPALIVE_TIMEOUT: Number.isInteger(keepAliveTimeout) && keepAliveTimeout > 0 ? keepAliveTimeout : 95000,
       },
       CORS: {
         ORIGIN: process.env.CORS_ORIGIN?.split(',') || ['*'],
@@ -837,6 +845,10 @@ export class ConfigService {
         LIMIT: Number.parseInt(process.env.QRCODE_LIMIT) || 30,
         COLOR: process.env.QRCODE_COLOR || '#198754',
       },
+      EVOLUTIONBOT: {
+        // On unless turned off: EvolutionBot ran unconditionally before this variable existed.
+        ENABLED: process.env?.EVOLUTIONBOT_ENABLED !== 'false',
+      },
       TYPEBOT: {
         ENABLED: process.env?.TYPEBOT_ENABLED === 'true',
         API_VERSION: process.env?.TYPEBOT_API_VERSION || 'old',
@@ -882,7 +894,7 @@ export class ConfigService {
         },
         LOCAL: {
           ENABLED: process.env?.CACHE_LOCAL_ENABLED === 'true',
-          TTL: Number.parseInt(process.env?.CACHE_REDIS_TTL) || 86400,
+          TTL: Number.parseInt(process.env?.CACHE_LOCAL_TTL) || 86400,
         },
       },
       S3: {

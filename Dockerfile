@@ -1,4 +1,7 @@
-FROM node:24-alpine AS builder
+# Pinned to a patched Node.js 24 LTS release. Keep tag and digest in sync when bumping.
+ARG NODE_IMAGE=node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
+
+FROM ${NODE_IMAGE} AS builder
 
 RUN apk update && \
     apk add --no-cache git ffmpeg wget curl bash openssl
@@ -44,7 +47,7 @@ ENV LICENSE_ENDPOINT_XOR_KEY=${LICENSE_ENDPOINT_XOR_KEY}
 
 RUN NODE_OPTIONS="--max-old-space-size=2048" npm run build
 
-FROM node:24-alpine AS final
+FROM ${NODE_IMAGE} AS final
 
 RUN apk update && \
     apk add tzdata ffmpeg bash openssl

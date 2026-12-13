@@ -171,6 +171,11 @@ async function bootstrap() {
     server = ServerUP[httpServer.TYPE];
   }
 
+  // Outlive the idle timeout of pooled clients and proxies, so they close idle sockets first and never reuse one
+  // as Node closes it (ECONNRESET). headersTimeout must stay above keepAliveTimeout.
+  server.keepAliveTimeout = httpServer.KEEPALIVE_TIMEOUT;
+  server.headersTimeout = httpServer.KEEPALIVE_TIMEOUT + 1000;
+
   eventManager.init(server);
 
   const sentryConfig = configService.get<SentryConfig>('SENTRY');
