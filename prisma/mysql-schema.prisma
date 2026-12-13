@@ -112,6 +112,10 @@ model Instance {
   Evoai                   Evoai[]
   EvoaiSetting            EvoaiSetting?
   Pusher                  Pusher?
+
+  @@index([clientName])
+  @@index([token])
+  @@index([number])
 }
 
 model Session {
@@ -125,7 +129,7 @@ model Session {
 model Chat {
   id             String    @id @default(cuid())
   remoteJid      String    @db.VarChar(100)
-  name           String?   @db.VarChar(100)
+  name           String?   @db.Text
   labels         Json?     @db.Json
   createdAt      DateTime? @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp
   updatedAt      DateTime? @updatedAt @db.Timestamp
@@ -141,7 +145,7 @@ model Chat {
 model Contact {
   id            String    @id @default(cuid())
   remoteJid     String    @db.VarChar(100)
-  pushName      String?   @db.VarChar(100)
+  pushName      String?   @db.Text
   profilePicUrl String?   @db.VarChar(500)
   createdAt     DateTime? @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp
   updatedAt     DateTime? @updatedAt @db.Timestamp
@@ -156,7 +160,7 @@ model Contact {
 model Message {
   id                           String          @id @default(cuid())
   key                          Json            @db.Json
-  pushName                     String?         @db.VarChar(100)
+  pushName                     String?         @db.Text
   participant                  String?         @db.VarChar(100)
   messageType                  String          @db.VarChar(100)
   message                      Json            @db.Json
@@ -250,6 +254,8 @@ model Label {
   updatedAt    DateTime  @updatedAt @db.Timestamp
   Instance     Instance  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
   instanceId   String
+
+  @@unique([labelId, instanceId])
 }
 
 model Proxy {
