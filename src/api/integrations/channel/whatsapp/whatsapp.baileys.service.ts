@@ -957,7 +957,7 @@ export class BaileysStartupService extends ChannelStartupService {
           remoteJid: chat.id,
           instanceId: this.instanceId,
           name: chat.name,
-          unreadMessages: chat.unreadCount,
+          unreadMessages: chat.unreadCount ?? 0,
         }));
 
       this.sendDataWebhook(Events.CHATS_UPSERT, chatsToInsert);
@@ -1235,7 +1235,13 @@ export class BaileysStartupService extends ChannelStartupService {
             remoteJid = chat.id;
           }
 
-          chatsRaw.push({ remoteJid, remoteLid, instanceId: this.instanceId, name: chat.name, unreadMessages: chat.unreadCount });
+          chatsRaw.push({
+            remoteJid,
+            remoteLid,
+            instanceId: this.instanceId,
+            name: chat.name,
+            unreadMessages: chat.unreadCount,
+          });
         }
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
