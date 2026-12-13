@@ -171,10 +171,8 @@ async function bootstrap() {
     server = ServerUP[httpServer.TYPE];
   }
 
-  // Node closes idle keep-alive sockets after 5 s (+1 s buffer). Clients that pool connections and ignore the
-  // `Keep-Alive: timeout` header (Go, Python, Java, most reverse proxies) can reuse a socket right as it closes
-  // and get ECONNRESET / "socket hang up" on a POST that never reached the API. Keep idle sockets open longer
-  // than typical client and proxy idle timeouts (Go: 90 s, load balancers/proxies: 60 s) so the client closes them.
+  // Outlive the idle timeout of pooled clients and proxies, so they close idle sockets first and never reuse one
+  // as Node closes it (ECONNRESET). headersTimeout must stay above keepAliveTimeout.
   server.keepAliveTimeout = httpServer.KEEPALIVE_TIMEOUT;
   server.headersTimeout = httpServer.KEEPALIVE_TIMEOUT + 1000;
 
