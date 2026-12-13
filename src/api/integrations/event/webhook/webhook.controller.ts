@@ -27,6 +27,8 @@ export class WebhookController extends EventController implements EventControlle
     } else {
       if (0 === data.webhook.events.length) {
         data.webhook.events = EventController.events;
+      } else {
+        data.webhook.events = EventController.normalizeEvents(data.webhook.events);
       }
     }
 

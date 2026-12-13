@@ -59,6 +59,8 @@ export class SqsController extends EventController implements EventControllerInt
     } else {
       if (0 === data[this.name].events.length) {
         data[this.name].events = EventController.events;
+      } else {
+        data[this.name].events = EventController.normalizeEvents(data[this.name].events);
       }
     }
 
