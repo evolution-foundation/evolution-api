@@ -1,7 +1,15 @@
 import { ChildProcess, execSync, spawn } from 'child_process';
 import { Client } from 'pg';
 
-import { API_PORT, API_URL, DATABASE_URI, GLOBAL_API_KEY, LICENSE_API_KEY, REDIS_URI } from './env';
+import {
+  API_PORT,
+  API_URL,
+  CORS_ALLOWED_ORIGIN,
+  DATABASE_URI,
+  GLOBAL_API_KEY,
+  LICENSE_API_KEY,
+  REDIS_URI,
+} from './env';
 
 const ROOT = process.cwd();
 
@@ -27,6 +35,8 @@ function apiEnv(): NodeJS.ProcessEnv {
     LOG_LEVEL: 'ERROR,WARN',
     LOG_BAILEYS: 'silent',
     WEBSOCKET_ENABLED: 'false',
+    // A restricted origin, as production deployments set it; requests from Node carry no Origin header.
+    CORS_ORIGIN: CORS_ALLOWED_ORIGIN,
   };
 }
 

@@ -22,6 +22,7 @@ import { ROOT_DIR } from '@config/path.config';
 import { gateMiddleware, initializeRuntime, shutdown, startHeartbeat } from '@licensing/runtime';
 import { setDB } from '@licensing/store';
 import * as Sentry from '@sentry/node';
+import { isCorsOriginAllowed } from '@utils/corsOrigin';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
@@ -62,10 +63,7 @@ async function bootstrap() {
     cors({
       origin(requestOrigin, callback) {
         const { ORIGIN } = configService.get<Cors>('CORS');
-        if (ORIGIN.includes('*')) {
-          return callback(null, true);
-        }
-        if (ORIGIN.indexOf(requestOrigin) !== -1) {
+        if (isCorsOriginAllowed(ORIGIN, requestOrigin)) {
           return callback(null, true);
         }
         return callback(new Error('Not allowed by CORS'));
