@@ -85,7 +85,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
-import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
+import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { pickProxyUrl } from '@utils/proxyList';
@@ -793,11 +793,15 @@ export class BaileysStartupService extends ChannelStartupService {
           const response = await axios.get(this.localProxy?.host);
           const proxyUrl = pickProxyUrl(response.data);
           this.logger.info('Proxy url: ' + proxyUrl);
-          options = { agent: makeProxyAgent(proxyUrl), fetchAgent: makeProxyAgentUndici(proxyUrl) };
+          // Baileys rc13 uploads media through Node's native http/https (not fetch/Undici) on the Node
+          // runtime, and passes fetchAgent straight to http.request as its `agent`.
+          options = { agent: makeProxyAgent(proxyUrl), fetchAgent: makeProxyAgent(proxyUrl) };
         } catch (error) {
           this.logger.error(error);
         }
       } else {
+        // Baileys rc13 uploads media through Node's native http/https (not fetch/Undici) on the Node
+        // runtime, and passes fetchAgent straight to http.request as its `agent`.
         options = {
           agent: makeProxyAgent({
             host: this.localProxy.host,
@@ -806,7 +810,7 @@ export class BaileysStartupService extends ChannelStartupService {
             username: this.localProxy.username,
             password: this.localProxy.password,
           }),
-          fetchAgent: makeProxyAgentUndici({
+          fetchAgent: makeProxyAgent({
             host: this.localProxy.host,
             port: this.localProxy.port,
             protocol: this.localProxy.protocol,
