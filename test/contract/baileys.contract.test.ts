@@ -543,7 +543,15 @@ describe('BaileysStartupService contract', () => {
       ]);
     });
 
+    const withGroupCache = () => {
+      const get = service.configService.get.bind(service.configService);
+      vi.spyOn(service.configService, 'get').mockImplementation((key: string) =>
+        key === 'CACHE' ? { ...get(key), LOCAL: { ENABLED: true, TTL: 60 } } : get(key),
+      );
+    };
+
     it('caches full group metadata from groups.update without fetching the group again', async () => {
+      withGroupCache();
       await socket.emitEvents({
         'groups.update': [{ id: group, subject: 'Grupo', participants: [{ id: jid, admin: null }] }],
       });
@@ -553,6 +561,55 @@ describe('BaileysStartupService contract', () => {
       await socket.emitEvents({ 'groups.update': [{ id: group, subject: 'Novo nome' }] });
       await settle();
       expect(socket.groupMetadata).toHaveBeenCalledWith(group);
+    });
+
+    it('does not fetch group metadata on group updates when there is no cache to keep it', async () => {
+      await socket.emitEvents({ 'groups.update': [{ id: group, subject: 'Novo nome' }] });
+      await socket.emitEvents({
+        'group-participants.update': { id: group, author: jid, participants: [jid], action: 'add' },
+      });
+      await settle();
+
+      expect(socket.groupMetadata).not.toHaveBeenCalled();
+    });
+
+    it('does not emit receipts of one-to-one messages twice', async () => {
+      await socket.emitEvents({
+        'message-receipt.update': [
+          { key: { id: 'P-1', remoteJid: jid, fromMe: true }, receipt: { userJid: jid, receiptTimestamp: 1700000000 } },
+          { key: { id: 'P-1', remoteJid: jid, fromMe: true }, receipt: { userJid: jid, playedTimestamp: 1700000001 } },
+        ],
+      });
+      await settle();
+
+      expect(emitted('messages.update')).toHaveLength(0);
+    });
+
+    it('tells webhook consumers when a chat is unpinned', async () => {
+      await socket.emitEvents({ 'chats.update': [{ id: jid, pinned: null }] });
+      await settle();
+
+      expect(emitted('chats.update')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, pinned: 0 })]);
+    });
+
+    it('keeps sending unreadMessages 0 in chats.upsert when WhatsApp sends no count', async () => {
+      await socket.emitEvents({ 'chats.upsert': [{ id: jid }] });
+      await settle();
+
+      expect(emitted('chats.upsert')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, unreadMessages: 0 })]);
+    });
+
+    it('keeps the stored credentials on the logout that follows a 515 restart before any QR code', async () => {
+      const authState = vi.mocked((await import('@utils/use-multi-file-auth-state-prisma')).default);
+      const before = authState.mock.results.length;
+      socket.ws.emit('CB:stream:error', { tag: 'stream:error', attrs: { code: '515' } });
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } },
+      });
+      await settle();
+
+      const states = await Promise.all(authState.mock.results.slice(before).map((result: any) => result.value));
+      expect(states.every((state: any) => state.removeCreds.mock.calls.length === 0)).toBe(true);
     });
 
     it('answers a call from an unmapped LID on the LID and still emits the CALL event', async () => {
