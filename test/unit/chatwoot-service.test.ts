@@ -126,6 +126,28 @@ describe('ChatwootService.createConversation in a group', () => {
   });
 });
 
+describe('ChatwootService.createConversation for an outgoing group message', () => {
+  it('leaves the account owner contact alone', async () => {
+    const { service, waInstance } = buildService();
+    const group = ['120363', '000000003@g.us'].join('');
+    const owner = ['5511', '900000005'].join('');
+    (waInstance as any).client = { groupMetadata: vi.fn(async () => ({ subject: 'Grupo' })) };
+    vi.spyOn(service, 'findContact').mockImplementation(async (_instance: any, id: string) =>
+      id === owner ? { id: 11, name: '', identifier: `${owner}@s.whatsapp.net` } : null,
+    );
+    const updateContact = vi.spyOn(service, 'updateContact');
+    const createContact = vi.spyOn(service, 'createContact');
+
+    await service.createConversation(instance, {
+      key: { id: 'G-OUT-1', remoteJid: group, fromMe: true, participant: `${owner}@s.whatsapp.net` },
+      pushName: 'Você',
+    });
+
+    expect(updateContact).not.toHaveBeenCalledWith(instance, 11, expect.anything());
+    expect(createContact.mock.calls.every(([, phone]) => phone !== owner)).toBe(true);
+  });
+});
+
 describe('ChatwootService.resolveLidToPhone', () => {
   it('does not take the LID digits stored as phone_number for a WhatsApp number', async () => {
     const { service, client } = buildService();
