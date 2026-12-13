@@ -98,6 +98,21 @@ describe('BaileysStartupService.prepareMessage', () => {
     expect(raw.message.conversation).toBe('oi');
   });
 
+  it('keeps the message secret of a disappearing poll when it sits on the outer envelope', () => {
+    const service = fakeService(BaileysStartupService.prototype);
+    const raw = service.prepareMessage({
+      key: { id: 'EPH2', remoteJid, fromMe: false },
+      message: {
+        messageContextInfo: { messageSecret: 'c2VjcmV0' },
+        ephemeralMessage: { message: { pollCreationMessage: { name: 'Almoço?', options: [{ optionName: 'Sim' }] } } },
+      },
+      messageTimestamp: 1_700_000_000,
+    });
+
+    expect(raw.messageType).toBe('pollCreationMessage');
+    expect(raw.contextInfo).toEqual(expect.objectContaining({ messageSecret: 'c2VjcmV0' }));
+  });
+
   it('keeps a regular message as it is', () => {
     const service = fakeService(BaileysStartupService.prototype);
     const raw = service.prepareMessage({
@@ -112,11 +127,15 @@ describe('BaileysStartupService.prepareMessage', () => {
 });
 
 describe('sticker animation', () => {
-  // Minimal RIFF/WEBP headers: enough for the signature and the ANIM chunk, no real image.
-  const webp = (chunk: string) =>
-    Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.from(chunk), Buffer.alloc(16)]);
-  const animatedWebp = webp('VP8XANIM');
-  const staticWebp = webp('VP8 ');
+  // Minimal RIFF/WEBP headers, no real image. An animated WebP is an extended (VP8X) file with the
+  // animation flag (0x02) set; the static one carries the bytes 'ANIM' inside its image data.
+  const webp = (...chunks: Buffer[]) =>
+    Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), ...chunks, Buffer.alloc(16)]);
+  const vp8x = (flags: number) =>
+    Buffer.concat([Buffer.from('VP8X'), Buffer.from([10, 0, 0, 0, flags]), Buffer.alloc(9)]);
+  const animatedWebp = webp(vp8x(0x02), Buffer.from('ANIM'), Buffer.alloc(10));
+  const staticWebp = webp(Buffer.from('VP8 '), Buffer.from([8, 0, 0, 0]), Buffer.from('xANIMxxx'));
+  const staticExtendedWebp = webp(vp8x(0x10), Buffer.from('VP8 '), Buffer.from([8, 0, 0, 0]), Buffer.from('xANIMxxx'));
   const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(16)]);
 
   it('recognises an animated GIF or WebP sent as base64, which has no file name to look at', () => {
@@ -124,6 +143,13 @@ describe('sticker animation', () => {
     expect(service.isAnimated(gif.toString('base64'), gif)).toBe(true);
     expect(service.isAnimated(animatedWebp.toString('base64'), animatedWebp)).toBe(true);
     expect(service.isAnimated(staticWebp.toString('base64'), staticWebp)).toBe(false);
+  });
+
+  it('does not take the bytes ANIM inside a still image for an animation', () => {
+    const service = fakeService(BaileysStartupService.prototype);
+    expect(service.isAnimated('sticker.webp', staticWebp)).toBe(false);
+    expect(service.isAnimated('sticker.webp', staticExtendedWebp)).toBe(false);
+    expect(service.isAnimated('sticker.webp', animatedWebp)).toBe(true);
   });
 
   it('marks an animated sticker as animated when sending it', async () => {
