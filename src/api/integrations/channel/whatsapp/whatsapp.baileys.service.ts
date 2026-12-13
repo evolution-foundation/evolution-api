@@ -4927,14 +4927,15 @@ export class BaileysStartupService extends ChannelStartupService {
   // Group
   private async updateGroupMetadataCache(groupJid: string, metadata?: GroupMetadata) {
     try {
-      const meta = metadata ?? (await this.client.groupMetadata(groupJid));
-
       const cacheConf = this.configService.get<CacheConf>('CACHE');
 
-      if ((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED) {
-        this.logger.verbose(`Updating cache for group: ${groupJid}`);
-        await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
-      }
+      // Without a cache the fetched metadata would be thrown away, and each fetch counts against the rate limit.
+      if (!((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED)) return null;
+
+      const meta = metadata ?? (await this.client.groupMetadata(groupJid));
+
+      this.logger.verbose(`Updating cache for group: ${groupJid}`);
+      await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
 
       return meta;
     } catch (error) {
