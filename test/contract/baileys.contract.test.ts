@@ -4,10 +4,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 // Fake WhatsApp socket shared with the mocked `makeWASocket` below.
 const socketRef = vi.hoisted(() => ({ current: null as any }));
 const emitMock = vi.hoisted(() => vi.fn(async () => undefined));
+const downloadMock = vi.hoisted(() => vi.fn(async () => Buffer.from('media-bytes')));
 
 vi.mock('baileys', async (importOriginal) => {
   const actual: any = await importOriginal();
-  return { ...actual, default: () => socketRef.current };
+  return { ...actual, default: () => socketRef.current, downloadMediaMessage: downloadMock };
 });
 
 vi.mock('@api/server.module', () => ({
@@ -148,7 +149,10 @@ describe('BaileysStartupService contract', () => {
           instanceName: 'contract-inst',
           event: 'qrcode.updated',
           data: expect.objectContaining({
-            qrcode: expect.objectContaining({ code: 'QR-1', base64: expect.stringMatching(/^data:image\/png;base64,/) }),
+            qrcode: expect.objectContaining({
+              code: 'QR-1',
+              base64: expect.stringMatching(/^data:image\/png;base64,/),
+            }),
           }),
         }),
       ),
@@ -191,7 +195,9 @@ describe('BaileysStartupService contract', () => {
       ),
     );
     expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'close', disconnectionReasonCode: 401 }) }),
+      expect.objectContaining({
+        data: expect.objectContaining({ connectionStatus: 'close', disconnectionReasonCode: 401 }),
+      }),
     );
     expect(reconnect).not.toHaveBeenCalled();
   });
@@ -391,6 +397,36 @@ describe('BaileysStartupService contract', () => {
     );
     expect(prismaRef.current.message.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ instanceId: 'inst-id-1' }) }),
+    );
+  });
+
+  it('sends the base64 of an image received in a chat with disappearing messages', async () => {
+    service.localWebhook.enabled = true;
+    service.localWebhook.webhookBase64 = true;
+    const key = { id: 'IN-EPH', remoteJid: ['5511', '900000002@s.whatsapp.net'].join(''), fromMe: false };
+    await socket.emitEvents({
+      'messages.upsert': {
+        type: 'notify',
+        messages: [
+          {
+            key,
+            pushName: 'Maria',
+            messageTimestamp: 1700000002,
+            message: { ephemeralMessage: { message: { imageMessage: { mimetype: 'image/jpeg', caption: 'foto' } } } },
+          },
+        ],
+      },
+    });
+    await service.eventProcessingQueue;
+
+    expect(emitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'messages.upsert',
+        data: expect.objectContaining({
+          messageType: 'imageMessage',
+          message: expect.objectContaining({ base64: Buffer.from('media-bytes').toString('base64') }),
+        }),
+      }),
     );
   });
 

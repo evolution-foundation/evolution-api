@@ -86,6 +86,7 @@ import { Instance, Message } from '@prisma/client';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
+import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
@@ -235,6 +236,11 @@ function normalizeListType(listMessage?: proto.Message.IListMessage | null): voi
   if (listMessage?.listType === proto.Message.ListMessage.ListType.PRODUCT_LIST) {
     listMessage.listType = proto.Message.ListMessage.ListType.SINGLE_SELECT;
   }
+}
+
+// Disappearing messages arrive wrapped in an `ephemeralMessage` envelope; the content is the inner message.
+function unwrapEphemeral(message?: proto.IMessage | null): proto.IMessage | null | undefined {
+  return message?.ephemeralMessage?.message ?? message;
 }
 
 export class BaileysStartupService extends ChannelStartupService {
@@ -1522,16 +1528,17 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
+          const content = unwrapEphemeral(received?.message);
           const isMedia =
-            received?.message?.imageMessage ||
-            received?.message?.videoMessage ||
-            received?.message?.stickerMessage ||
-            received?.message?.documentMessage ||
-            received?.message?.documentWithCaptionMessage ||
-            received?.message?.ptvMessage ||
-            received?.message?.audioMessage;
+            content?.imageMessage ||
+            content?.videoMessage ||
+            content?.stickerMessage ||
+            content?.documentMessage ||
+            content?.documentWithCaptionMessage ||
+            content?.ptvMessage ||
+            content?.audioMessage;
 
-          const isVideo = received?.message?.videoMessage;
+          const isVideo = content?.videoMessage;
 
           if (this.localSettings.readMessages && received.key.id !== 'status@broadcast') {
             await this.client.readMessages([received.key]);
@@ -1559,7 +1566,7 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
-          if (this.configService.get<Openai>('OPENAI').ENABLED && received?.message?.audioMessage) {
+          if (this.configService.get<Openai>('OPENAI').ENABLED && content?.audioMessage) {
             const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
               where: { instanceId: this.instanceId },
               include: { OpenaiCreds: true },
@@ -1567,7 +1574,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
             if (openAiDefaultSettings && openAiDefaultSettings.openaiCredsId && openAiDefaultSettings.speechToText) {
               (messageRaw.message as any).speechToText =
-                `[audio] ${await this.openaiService.speechToText(received, this)}`;
+                `[audio] ${await this.openaiService.speechToText({ ...received, message: content }, this)}`;
             }
           }
 
@@ -1612,7 +1619,7 @@ export class BaileysStartupService extends ChannelStartupService {
                     return;
                   }
 
-                  const message: any = received;
+                  const message: any = { ...received, message: content };
 
                   // Verificação adicional para garantir que há conteúdo de mídia real
                   const hasRealMedia = this.hasValidMediaContent(message);
@@ -1664,7 +1671,7 @@ export class BaileysStartupService extends ChannelStartupService {
             if (isMedia && this.localWebhook.webhookBase64) {
               try {
                 const buffer = await downloadMediaMessage(
-                  { key: received.key, message: received?.message },
+                  { key: received.key, message: content },
                   'buffer',
                   {},
                   { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
@@ -1675,7 +1682,7 @@ export class BaileysStartupService extends ChannelStartupService {
                 } else {
                   // retry to download media
                   const buffer = await downloadMediaMessage(
-                    { key: received.key, message: received?.message },
+                    { key: received.key, message: content },
                     'buffer',
                     {},
                     { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
@@ -2707,7 +2714,7 @@ export class BaileysStartupService extends ChannelStartupService {
           throw new NotFoundException('Group not found');
         }
 
-        if (options?.mentionsEveryOne === true) {
+        if (resolveMentionsEveryOne(options)) {
           mentions = group.participants.map((participant) => participant.id);
         } else if (options?.mentioned?.length) {
           mentions = options.mentioned.map((mention) => {
@@ -3288,9 +3295,10 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private isAnimatedWebp(buffer: Buffer): boolean {
-    if (buffer.length < 12) return false;
+    if (buffer.length < 21) return false;
 
-    return buffer.indexOf(Buffer.from('ANIM')) !== -1;
+    // Only the extended format (VP8X) can animate, and it says so in its animation flag (0x02).
+    return buffer.toString('ascii', 12, 16) === 'VP8X' && (buffer[20] & 0x02) !== 0;
   }
 
   private isAnimated(image: string, buffer: Buffer): boolean {
@@ -3299,6 +3307,16 @@ export class BaileysStartupService extends ChannelStartupService {
     if (lowerCaseImage.includes('.gif')) return true;
 
     if (lowerCaseImage.includes('.webp')) return this.isAnimatedWebp(buffer);
+
+    // Base64 input (or a URL without extension) has no name to look at: check the file signature instead.
+    if (buffer.length >= 6 && buffer.toString('ascii', 0, 4) === 'GIF8') return true;
+    if (
+      buffer.length >= 12 &&
+      buffer.toString('ascii', 0, 4) === 'RIFF' &&
+      buffer.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+      return this.isAnimatedWebp(buffer);
+    }
 
     return false;
   }
@@ -3312,9 +3330,11 @@ export class BaileysStartupService extends ChannelStartupService {
       ? Buffer.from(data.sticker, 'base64')
       : await this.convertToWebP(data.sticker);
     const gifPlayback = data.sticker.includes('.gif');
+    // WhatsApp only plays a sticker when the StickerMessage says it is animated.
+    const isAnimated = this.isAnimatedWebp(convert);
     const result = await this.sendMessageWithTyping(
       data.number,
-      { sticker: convert, gifPlayback },
+      { sticker: convert, gifPlayback, ...(isAnimated ? { isAnimated: true } : {}) },
       {
         delay: data?.delay,
         presence: 'composing',
@@ -3329,7 +3349,7 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   public async mediaMessage(data: SendMediaDto, file?: any, isIntegration = false) {
-    const mediaData: SendMediaDto = { ...data };
+    const mediaData: SendMediaDto = normalizeFileName({ ...data });
 
     if (file) mediaData.media = file.buffer.toString('base64');
 
@@ -4366,17 +4386,20 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const msg = m?.message ? m : ((await this.getMessage(m.key, true)) as proto.IWebMessageInfo);
 
-      if (!msg) {
+      if (!msg?.message) {
         throw 'Message not found';
       }
 
       for (const subtype of MessageSubtype) {
-        if (msg.message[subtype]) {
+        if (msg.message[subtype]?.message) {
           msg.message = msg.message[subtype].message;
         }
       }
 
-      if ('messageContextInfo' in msg.message && Object.keys(msg.message).length === 1) {
+      if (
+        Object.keys(msg.message).length === 1 &&
+        Object.prototype.hasOwnProperty.call(msg.message, 'messageContextInfo')
+      ) {
         this.logger.verbose('Message contains only messageContextInfo, skipping media processing');
         return null;
       }
@@ -5191,6 +5214,9 @@ export class BaileysStartupService extends ChannelStartupService {
 
   private prepareMessage(message: WAMessage): Message {
     const keyAny = message.key as any;
+
+    const content = unwrapEphemeral(message.message);
+
     const messageRaw: any = {
       key: {
         ...message.key,
@@ -5202,15 +5228,15 @@ export class BaileysStartupService extends ChannelStartupService {
         (message.key.fromMe
           ? 'Você'
           : message?.participant || (message.key?.participant ? message.key.participant.split('@')[0] : null)),
-      message: this.deserializeMessageBuffers({ ...message.message }),
-      messageType: getContentType(message.message),
+      message: this.deserializeMessageBuffers({ ...content }),
+      messageType: getContentType(content),
       messageTimestamp: Long.isLong(message.messageTimestamp)
         ? message.messageTimestamp.toNumber()
         : (message.messageTimestamp as number),
       source: getDevice(keyAny.id),
       instanceId: this.instanceId,
       status: status[message.status],
-      contextInfo: this.deserializeMessageBuffers(message.message?.messageContextInfo),
+      contextInfo: this.deserializeMessageBuffers(content?.messageContextInfo ?? message.message?.messageContextInfo),
     };
 
     if (!messageRaw.status && message.key.fromMe === false) {
@@ -5659,7 +5685,7 @@ export class BaileysStartupService extends ChannelStartupService {
         ...timestampFilter,
         AND: [
           keyFilters?.id ? { key: { path: ['id'], equals: keyFilters?.id } } : {},
-          keyFilters?.fromMe ? { key: { path: ['fromMe'], equals: keyFilters?.fromMe } } : {},
+          keyFilters?.fromMe != null ? { key: { path: ['fromMe'], equals: keyFilters?.fromMe } } : {},
           keyFilters?.participant ? { key: { path: ['participant'], equals: keyFilters?.participant } } : {},
           {
             OR: [
@@ -5688,7 +5714,7 @@ export class BaileysStartupService extends ChannelStartupService {
         ...timestampFilter,
         AND: [
           keyFilters?.id ? { key: { path: ['id'], equals: keyFilters?.id } } : {},
-          keyFilters?.fromMe ? { key: { path: ['fromMe'], equals: keyFilters?.fromMe } } : {},
+          keyFilters?.fromMe != null ? { key: { path: ['fromMe'], equals: keyFilters?.fromMe } } : {},
           keyFilters?.participant ? { key: { path: ['participant'], equals: keyFilters?.participant } } : {},
           {
             OR: [
