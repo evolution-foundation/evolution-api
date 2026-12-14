@@ -303,6 +303,24 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
     expect(args[9]).toEqual(referral);
   });
 
+  it('gives up on a thumbnail that does not arrive in time, and still delivers the message', async () => {
+    const { service, createMessage } = adService();
+    const get = vi
+      .spyOn(axios, 'get')
+      .mockRejectedValue(Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }));
+
+    await service.eventWhatsapp('messages.upsert', instance, adMessage);
+
+    // Without a timeout, axios waits for as long as the connection stays open; without a size limit, it reads
+    // whatever the URL returns into memory.
+    expect(get).toHaveBeenCalledWith(
+      externalAdReply.thumbnailUrl,
+      expect.objectContaining({ timeout: 10_000, maxContentLength: 5 * 1024 * 1024 }),
+    );
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(createMessage.mock.calls[0][9]).toEqual(referral);
+  });
+
   it('sends the thumbnail as it came, with the ad referral, when it cannot be resized', async () => {
     const { service, sendData } = adService();
     vi.spyOn(axios, 'get').mockResolvedValue({

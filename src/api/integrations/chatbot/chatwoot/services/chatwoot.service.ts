@@ -2718,7 +2718,14 @@ export class ChatwootService {
 
           let imgBuffer;
           try {
-            imgBuffer = await axios.get(adsMessage.thumbnailUrl, { responseType: 'arraybuffer' });
+            // Bounded: the message waits for this download before it reaches Chatwoot. Without a timeout, a thumbnail
+            // that never arrives holds the message, the customer's own words included, for as long as the connection
+            // stays open.
+            imgBuffer = await axios.get(adsMessage.thumbnailUrl, {
+              responseType: 'arraybuffer',
+              timeout: 10_000,
+              maxContentLength: 5 * 1024 * 1024,
+            });
           } catch (error) {
             this.logger.warn(`Failed to download ads thumbnail: ${error?.message || error}`);
             return sendWithoutThumbnail();
