@@ -318,3 +318,67 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
     expect(args[9]).toEqual(referral);
   });
 });
+
+describe('ChatwootService bot contact', () => {
+  const number = ['5511', '900000001'].join('');
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function botService(state = 'close') {
+    const { service, client, waInstance } = buildService();
+    Object.assign(waInstance, { instanceId: 'instance-id', connectionStatus: { state }, connectToWhatsapp: vi.fn() });
+    vi.spyOn(service, 'createBotMessage').mockResolvedValue({ id: 1 });
+    return { service, client, waInstance };
+  }
+
+  const botMessage = (content: string) => ({
+    event: 'message_created',
+    message_type: 'outgoing',
+    content,
+    conversation: { meta: { sender: { identifier: '123456' } }, messages: [] },
+    inbox: { name: 'evolution' },
+  });
+
+  it.each([
+    ['/init', undefined],
+    ['/iniciar', undefined],
+    [`/init:${number}`, number],
+    [`/iniciar:${number}`, number],
+  ])('connects the instance on %s', async (content, pairingNumber) => {
+    const { service, waInstance } = botService();
+
+    await service.receiveWebhook(instance, botMessage(content));
+
+    expect(waInstance.connectToWhatsapp).toHaveBeenCalledWith(pairingNumber);
+  });
+
+  it('does not connect on a message that only contains "init" inside a word', async () => {
+    const { service, waInstance } = botService();
+
+    await service.receiveWebhook(instance, botMessage('Conexão definitiva amanhã'));
+
+    expect(waInstance.connectToWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it('reopens the latest resolved bot conversation of the inbox to post the QR code', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContact').mockResolvedValue({ id: 9, identifier: '123456' });
+    vi.spyOn(service, 'getOpenConversationByContact').mockResolvedValue(null);
+    client.contacts.listConversations.mockResolvedValue({
+      payload: [
+        { id: 3, inbox_id: 7, status: 'resolved' },
+        { id: 5, inbox_id: 7, status: 'resolved' },
+        { id: 8, inbox_id: 2, status: 'open' },
+      ],
+    });
+    Object.assign(client.conversations, { toggleStatus: vi.fn(async () => ({})) });
+    Object.assign(client, { messages: { create: vi.fn(async () => ({ id: 77 })) } });
+
+    await service.createBotMessage(instance, 'QR code', 'incoming');
+
+    expect((client.conversations as any).toggleStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 5, data: { status: 'open' } }),
+    );
+    expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
+  });
+});
