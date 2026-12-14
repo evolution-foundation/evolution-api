@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
 
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
+import { configService } from '@config/env.config';
 
 const ownPn = ['5511', '900000001'].join('') + '@s.whatsapp.net';
 const contactPn = ['5511', '900000002'].join('') + '@s.whatsapp.net';
@@ -92,5 +93,22 @@ describe('BaileysStartupService.eventResponseMessage', () => {
     });
     expect(response.response).toBe(proto.Message.EventResponseMessage.EventResponseType.GOING);
     expect(response.extraGuestCount).toBe(2);
+  });
+});
+
+describe('BaileysStartupService.pollVoteMessage on MySQL', () => {
+  it('finds the poll by its key id with a JSONPath string', async () => {
+    const get = configService.get.bind(configService);
+    vi.spyOn(configService, 'get').mockImplementation((key: any) =>
+      key === 'DATABASE' ? { ...get(key), PROVIDER: 'mysql' } : get(key),
+    );
+    const service = fakeService(poll, pollKey);
+
+    await service.pollVoteMessage({ key: pollKey, options: ['Pizza'] });
+
+    expect(service.prismaRepository.message.findFirst).toHaveBeenCalledWith({
+      where: { instanceId: 'instance-id', key: { path: '$.id', equals: 'POLL1' } },
+    });
+    vi.restoreAllMocks();
   });
 });
