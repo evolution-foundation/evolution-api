@@ -348,6 +348,27 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  it('saves the profile name as soon as WhatsApp sends a new one', async () => {
+    prismaRef.current.instance.updateMany = vi.fn(async () => ({ count: 1 }));
+
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'New Name' } } });
+    await service.eventProcessingQueue;
+
+    expect(prismaRef.current.instance.updateMany).toHaveBeenCalledWith({
+      where: { id: 'inst-id-1', OR: [{ profileName: null }, { profileName: { not: 'New Name' } }] },
+      data: { profileName: 'New Name' },
+    });
+  });
+
+  it('does not touch the profile name on a credentials update without one', async () => {
+    prismaRef.current.instance.updateMany = vi.fn(async () => ({ count: 0 }));
+
+    await socket.emitEvents({ 'creds.update': { registered: true } });
+    await service.eventProcessingQueue;
+
+    expect(prismaRef.current.instance.updateMany).not.toHaveBeenCalled();
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {

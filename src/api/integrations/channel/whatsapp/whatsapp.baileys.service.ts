@@ -2252,6 +2252,20 @@ export class BaileysStartupService extends ChannelStartupService {
 
             if (events['creds.update']) {
               this.instance.authState.saveCreds();
+
+              // The profile name reached the instance only when it connected, so a name changed on the phone stayed
+              // old in fetchInstances until the next reconnection. Save it as soon as WhatsApp sends it.
+              const newName = events['creds.update']?.me?.name;
+              if (newName) {
+                this.prismaRepository.instance
+                  .updateMany({
+                    where: { id: this.instanceId, OR: [{ profileName: null }, { profileName: { not: newName } }] },
+                    data: { profileName: newName },
+                  })
+                  .catch((error) =>
+                    this.logger.warn(`Could not save the new profile name: ${error?.message ?? error}`),
+                  );
+              }
             }
 
             if (events['messaging-history.set']) {
