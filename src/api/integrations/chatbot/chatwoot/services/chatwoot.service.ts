@@ -2038,6 +2038,28 @@ export class ChatwootService {
     return messageType === 'interactiveMessage' && message.interactiveMessage?.nativeFlowMessage?.buttons?.length > 0;
   }
 
+  private static readonly AD_IMAGE_MAX_WIDTH = 800;
+
+  /**
+   * Where the ad ran, as WhatsApp's own card says it: Facebook or Instagram. WhatsApp names the app the click came
+   * from (`entryPointConversionApp`, or the ad's `sourceApp`); without it, the ad's link tells.
+   */
+  private adNetworkLabel(body: any, adsMessage: { sourceUrl?: string }) {
+    const contextInfo = body?.contextInfo ?? body?.message?.extendedTextMessage?.contextInfo;
+    const externalAdReply = contextInfo?.externalAdReply;
+    const hint = [contextInfo?.entryPointConversionApp, externalAdReply?.sourceApp, adsMessage.sourceUrl]
+      .filter((value) => typeof value === 'string')
+      .join(' ');
+
+    if (/instagram/i.test(hint)) {
+      return i18next.t('cw.ad.fromInstagram');
+    }
+    if (/facebook|(^|\/\/|\.)fb\.(me|com)\b/i.test(hint)) {
+      return i18next.t('cw.ad.fromFacebook');
+    }
+    return i18next.t('cw.ad.from');
+  }
+
   private getAdsMessage(msg: any) {
     interface AdsMessage {
       title: string;
@@ -2048,6 +2070,7 @@ export class ChatwootService {
       sourceType?: string;
       mediaType?: string;
       mediaUrl?: string;
+      greetingMessageBody?: string;
     }
 
     const externalAdReply =
@@ -2065,6 +2088,7 @@ export class ChatwootService {
       sourceType: externalAdReply?.sourceType,
       mediaType: externalAdReply?.mediaType,
       mediaUrl: externalAdReply?.mediaUrl,
+      greetingMessageBody: externalAdReply?.greetingMessageBody,
     };
 
     return adsMessage;
@@ -2692,7 +2716,12 @@ export class ChatwootService {
           const title = truncStr(adsMessage.title, 40);
           const description = truncStr(adsMessage?.body, 75);
           const referralAttributes = this.buildReferralAttributes(adsMessage);
-          const adCaption = `${bodyMessage}\n\n\n**${title}**\n${description}\n${adsMessage.sourceUrl}`;
+          // Where the ad ran, and the welcome message WhatsApp showed the customer before they wrote.
+          const network = `_${this.adNetworkLabel(body, adsMessage)}_`;
+          const greeting = adsMessage.greetingMessageBody
+            ? `\n_${i18next.t('cw.ad.greeting', { text: truncStr(adsMessage.greetingMessageBody, 160) })}_`
+            : '';
+          const adCaption = `${bodyMessage}\n\n\n${network}\n**${title}**\n${description}${greeting}\n${adsMessage.sourceUrl}`;
 
           const sendWithoutThumbnail = async () => {
             const send = await this.createMessage(
@@ -2739,10 +2768,11 @@ export class ChatwootService {
           let processedBuffer: Buffer = fileData;
           try {
             const img = await Jimp.read(fileData);
-            await img.cover({
-              w: 320,
-              h: 180,
-            });
+            // The whole creative, not a 320x180 crop of it: ads are mostly square or vertical, and the crop left a
+            // banner cut from their middle. Only a large image is scaled down, keeping its proportions.
+            if (img.bitmap.width > ChatwootService.AD_IMAGE_MAX_WIDTH) {
+              img.resize({ w: ChatwootService.AD_IMAGE_MAX_WIDTH });
+            }
             processedBuffer = await img.getBuffer(JimpMime.png);
           } catch (error) {
             this.logger.warn(

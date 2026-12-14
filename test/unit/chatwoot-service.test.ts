@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { Jimp, JimpMime } from 'jimp';
+import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
@@ -301,6 +303,61 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
     expect(args[2]).toContain('Quero saber mais');
     expect(args[2]).toContain(externalAdReply.sourceUrl);
     expect(args[9]).toEqual(referral);
+  });
+
+  describe('the card', () => {
+    // The text of the card, sent as text because the thumbnail does not download.
+    async function cardText(contextInfo: Record<string, unknown>) {
+      const { service, createMessage } = adService();
+      vi.spyOn(axios, 'get').mockRejectedValue(new Error('403 Forbidden'));
+
+      await service.eventWhatsapp('messages.upsert', instance, { ...adMessage, contextInfo });
+
+      return createMessage.mock.calls[0][2] as string;
+    }
+
+    it('says where the ad ran, and the welcome message the customer saw', async () => {
+      const text = await cardText({
+        entryPointConversionApp: 'instagram',
+        externalAdReply: { ...externalAdReply, greetingMessageBody: 'Hi! Which treatment are you interested in?' },
+      });
+
+      expect(text).toContain('_From an Instagram ad_\n**Promo de verão**');
+      expect(text).toContain('_Welcome message: Hi! Which treatment are you interested in?_');
+    });
+
+    it('tells a Facebook ad by its link when WhatsApp does not name the app', async () => {
+      expect(await cardText({ externalAdReply })).toContain('_From a Facebook ad_');
+    });
+
+    it('only says it comes from an ad when nothing tells where it ran', async () => {
+      const text = await cardText({ externalAdReply: { ...externalAdReply, sourceUrl: 'https://example.com/promo' } });
+
+      expect(text).toContain('_From an ad_');
+      expect(text).not.toContain('Welcome message');
+    });
+
+    // The image Chatwoot receives, as width x height.
+    async function sentImage(width: number, height: number) {
+      const { service, sendData } = adService();
+      const creative = await new Jimp({ width, height, color: 0x3366ccff }).getBuffer(JimpMime.png);
+      vi.spyOn(axios, 'get').mockResolvedValue({ data: creative, headers: { 'content-type': 'image/png' } });
+
+      await service.eventWhatsapp('messages.upsert', instance, adMessage);
+
+      const chunks: Buffer[] = [];
+      for await (const chunk of sendData.mock.calls[0][1] as Readable) chunks.push(chunk);
+      const { bitmap } = await Jimp.read(Buffer.concat(chunks));
+      return `${bitmap.width}x${bitmap.height}`;
+    }
+
+    it('sends the whole ad image, not a 320x180 crop of it', async () => {
+      expect(await sentImage(600, 600)).toBe('600x600');
+    });
+
+    it('scales a large image down to 800 px wide, keeping its proportions', async () => {
+      expect(await sentImage(1080, 1350)).toBe('800x1000');
+    });
   });
 
   it('sends the thumbnail as it came, with the ad referral, when it cannot be resized', async () => {
