@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // The channel services and server.module import each other; the module is not needed here.
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
@@ -108,5 +109,80 @@ describe('BusinessStartupService.audioWhatsapp', () => {
       expect.objectContaining({ mimetype: 'audio/mpeg', fileName: expect.stringMatching(/\.mp3$/) }),
     );
     expect(media.mimetype).toBe('audio/mpeg');
+  });
+});
+
+describe('BusinessStartupService.checkNumberStatus', () => {
+  const withMeta = (...answers: any[]) => {
+    const service = fakeService();
+    service.configService = {
+      get: (key: string) =>
+        key === 'WA_BUSINESS' ? { URL: 'https://graph.facebook.com', VERSION: 'v20.0' } : { ENABLED: false },
+    };
+    Object.assign(service.instance, { number: '123456789012345', token: 'EAA' });
+    service.stateConnection = { state: 'open' };
+    service.prismaRepository.instance = { update: vi.fn(async () => ({})) };
+    const get = vi.spyOn(axios, 'get');
+    for (const [status, data] of answers) get.mockResolvedValueOnce({ status, data } as any);
+    return { service, get };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("marks the instance closed, with Meta's status, when Meta reports the number disconnected", async () => {
+    const { service } = withMeta([200, { status: 'DISCONNECTED' }]);
+
+    const state = await service.checkNumberStatus();
+
+    expect(state.state).toBe('close');
+    expect(service.prismaRepository.instance.update).toHaveBeenCalledWith({
+      where: { id: 'instance-id' },
+      data: expect.objectContaining({
+        connectionStatus: 'close',
+        disconnectionObject: JSON.stringify({ source: 'meta', status: 'DISCONNECTED', error: null }),
+      }),
+    });
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.CONNECTION_UPDATE,
+      expect.objectContaining({ state: 'close' }),
+    );
+  });
+
+  it('keeps the Graph error code when the app lost access to the number', async () => {
+    const { service } = withMeta([
+      400,
+      { error: { code: 100, error_subcode: 33, message: 'Unsupported get request' } },
+    ]);
+
+    await service.checkNumberStatus();
+
+    expect(service.prismaRepository.instance.update).toHaveBeenCalledWith({
+      where: { id: 'instance-id' },
+      data: expect.objectContaining({ connectionStatus: 'close', disconnectionReasonCode: 100 }),
+    });
+  });
+
+  it('asks Meta once a minute at most, and opens the instance again when the number works', async () => {
+    const { service, get } = withMeta([200, { status: 'DISCONNECTED' }], [200, { status: 'CONNECTED' }]);
+
+    await service.checkNumberStatus();
+    await service.checkNumberStatus();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    service.numberCheckedAt = 0;
+    expect((await service.checkNumberStatus()).state).toBe('open');
+    expect(service.prismaRepository.instance.update).toHaveBeenLastCalledWith({
+      where: { id: 'instance-id' },
+      data: { connectionStatus: 'open' },
+    });
+  });
+
+  it('changes nothing when Meta does not answer', async () => {
+    const { service } = withMeta([503, {}]);
+
+    expect((await service.checkNumberStatus()).state).toBe('open');
+    expect(service.prismaRepository.instance.update).not.toHaveBeenCalled();
   });
 });

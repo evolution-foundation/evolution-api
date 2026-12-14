@@ -35,6 +35,8 @@ import FormData from 'form-data';
 import mimeTypes from 'mime-types';
 import { join } from 'path';
 
+import { checkMetaNumber, GraphError, isNumberWorking } from './meta-number-status';
+
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
     public readonly configService: ConfigService,
@@ -59,6 +61,59 @@ export class BusinessStartupService extends ChannelStartupService {
 
   public async closeClient() {
     this.stateConnection = { state: 'close' };
+  }
+
+  // When the number's status was last asked to Meta: clients that poll connectionState hit Graph once a minute at most.
+  private numberCheckedAt = 0;
+  private static readonly NUMBER_CHECK_INTERVAL_MS = 60_000;
+
+  /**
+   * Keep `connectionStatus` in step with what Meta says about the number.
+   *
+   * A Cloud API instance has no socket of its own: it was always `open`, also when Meta had disconnected the number,
+   * banned it, or the app had lost access to it, and every send failed while the instance looked fine. This asks Meta
+   * for the number's status and marks the instance `close`, with Meta's status or error in the disconnection fields,
+   * when the number cannot send or receive, and `open` again when it can. A check that concludes nothing (network,
+   * time-out, rate limit) changes nothing.
+   */
+  public async checkNumberStatus(): Promise<wa.StateConnection> {
+    if (Date.now() - this.numberCheckedAt < BusinessStartupService.NUMBER_CHECK_INTERVAL_MS) {
+      return this.stateConnection;
+    }
+    this.numberCheckedAt = Date.now();
+
+    const { URL: url, VERSION: version } = this.configService.get<WaBusiness>('WA_BUSINESS');
+    const check = await checkMetaNumber({ url, version, phoneNumberId: this.number, token: this.token });
+    const working = isNumberWorking(check);
+    if (working === undefined || (working ? 'open' : 'close') === this.stateConnection?.state) {
+      return this.stateConnection;
+    }
+
+    if (working) {
+      this.stateConnection = { state: 'open', statusReason: 200 };
+      await this.prismaRepository.instance.update({
+        where: { id: this.instanceId },
+        data: { connectionStatus: 'open' },
+      });
+    } else {
+      const error = check.kind === 'status' ? null : (check.error as GraphError);
+      const meta = { status: check.kind === 'status' ? check.status : check.kind.toUpperCase(), error };
+      this.stateConnection = { state: 'close', statusReason: error?.code };
+      this.logger.warn(`Meta reports the number of ${this.instance.name} as not working: ${JSON.stringify(meta)}`);
+      await this.prismaRepository.instance.update({
+        where: { id: this.instanceId },
+        data: {
+          connectionStatus: 'close',
+          disconnectionAt: new Date(),
+          disconnectionReasonCode: error?.code ?? null,
+          disconnectionObject: JSON.stringify({ source: 'meta', ...meta }),
+        },
+      });
+    }
+
+    this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+
+    return this.stateConnection;
   }
 
   public get qrCode(): wa.QrCode {
