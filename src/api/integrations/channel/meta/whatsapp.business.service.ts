@@ -22,7 +22,7 @@ import { ChannelStartupService } from '@api/services/channel.service';
 import { Events, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
-import { createJid } from '@utils/createJid';
+import { createJid, isBsuid } from '@utils/createJid';
 import { detectAudioType } from '@utils/detectAudioType';
 import { jsonPath } from '@utils/jsonPath';
 import { normalizeFileName } from '@utils/normalizeSendMessageOptions';
@@ -170,7 +170,15 @@ export class BusinessStartupService extends ChannelStartupService {
     const firstMessage = content?.messages?.[0];
     const recipient = content?.statuses?.[0]?.recipient_id;
 
-    const candidates = [firstMessage?.from, firstMessage?.to, recipient].filter(Boolean) as string[];
+    // The BSUIDs go last: the phone number, when Meta sends it, is still the remote id.
+    const candidates = [
+      firstMessage?.from,
+      firstMessage?.to,
+      recipient,
+      firstMessage?.from_user_id,
+      content?.contacts?.[0]?.user_id,
+      content?.statuses?.[0]?.recipient_user_id,
+    ].filter(Boolean) as string[];
     if (candidates.length === 0) return undefined;
 
     const businessNumbers = [
@@ -198,7 +206,16 @@ export class BusinessStartupService extends ChannelStartupService {
       return message?.to ?? message?.from;
     }
 
-    return message?.from ?? message?.to;
+    // A user who adopted a username may come without `from`: Meta identifies them by their business-scoped user ID.
+    return message?.from ?? message?.from_user_id ?? received?.contacts?.[0]?.user_id ?? message?.to;
+  }
+
+  /**
+   * Who a message goes to: a phone number in `to`, a business-scoped user ID (BSUID) whole in `recipient`, as the
+   * Cloud API requires. The digits of a BSUID alone are someone else's number, or nobody's.
+   */
+  private recipientOf(number: string): { to: string } | { recipient: string } {
+    return isBsuid(number) ? { recipient: number.split('@')[0] } : { to: number.replace(/\D/g, '') };
   }
 
   private isCloudApiFromMe(message: any, received: any) {
@@ -1076,7 +1093,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'reaction',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             reaction: {
               message_id: message['reactionMessage']['key']['id'],
               emoji: message['reactionMessage']['text'],
@@ -1090,7 +1107,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'location',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             location: {
               longitude: message['locationMessage']['degreesLongitude'],
               latitude: message['locationMessage']['degreesLatitude'],
@@ -1106,7 +1123,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'contacts',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             contacts: message['contacts'],
           };
           quoted ? (content.context = { message_id: quoted.id }) : content;
@@ -1118,7 +1135,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'text',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             text: {
               body: message['conversation'],
               preview_url: Boolean(options?.linkPreview),
@@ -1136,7 +1153,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: message['mediaType'],
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             [message['mediaType']]: {
               [message['type']]: message['id'],
               ...(message['mediaType'] !== 'audio' &&
@@ -1154,7 +1171,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'audio',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             audio: {
               [message['type']]: message['id'],
             },
@@ -1166,7 +1183,7 @@ export class BusinessStartupService extends ChannelStartupService {
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             type: 'interactive',
             interactive: {
               type: 'button',
@@ -1190,7 +1207,7 @@ export class BusinessStartupService extends ChannelStartupService {
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             type: 'interactive',
             interactive: {
               type: 'list',
@@ -1225,7 +1242,7 @@ export class BusinessStartupService extends ChannelStartupService {
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             type: 'template',
             template: {
               name: message['template']['name'],
