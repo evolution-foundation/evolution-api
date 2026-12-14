@@ -64,7 +64,8 @@ export async function checkMetaNumber(options: {
     const error = response.data?.error;
     if (response.status < 400 && !error) {
       const status = typeof response.data?.status === 'string' ? response.data.status.toUpperCase() : '';
-      return { kind: 'status', status: status || 'UNKNOWN' };
+      // An answer without a status says nothing about the number: it must not open the instance.
+      return status ? { kind: 'status', status } : { kind: 'unknown', error: 'Meta answered without a status' };
     }
 
     return classifyGraphError(error, response.status);

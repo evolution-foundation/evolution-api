@@ -143,7 +143,10 @@ describe('BusinessStartupService.checkNumberStatus', () => {
     };
     Object.assign(service.instance, { number: '123456789012345', token: 'EAA', integration: 'WHATSAPP-BUSINESS' });
     service.stateConnection = { state: 'open' };
-    service.prismaRepository.instance = { update: vi.fn(async () => ({})) };
+    service.prismaRepository.instance = {
+      update: vi.fn(async () => ({})),
+      findUnique: vi.fn(async () => ({ connectionStatus: 'open' })),
+    };
     const get = vi.spyOn(axios, 'get');
     for (const [status, data] of answers) get.mockResolvedValueOnce({ status, data } as any);
     return { service, get };
@@ -219,6 +222,18 @@ describe('BusinessStartupService.checkNumberStatus', () => {
       data: { connectionStatus: 'open' },
     });
     expect(service.sendDataWebhook).not.toHaveBeenCalled();
+  });
+
+  it('announces the number working again when the row was closed before a restart', async () => {
+    const { service } = withMeta([200, { status: 'CONNECTED' }]);
+    service.prismaRepository.instance.findUnique = vi.fn(async () => ({ connectionStatus: 'close' }));
+
+    await service.checkNumberStatus();
+
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.CONNECTION_UPDATE,
+      expect.objectContaining({ state: 'open' }),
+    );
   });
 
   it('changes nothing when Meta does not answer', async () => {
