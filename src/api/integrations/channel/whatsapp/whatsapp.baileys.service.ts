@@ -5289,21 +5289,15 @@ export class BaileysStartupService extends ChannelStartupService {
     groupName: string;
     caption?: string;
   }) {
-    const message = generateWAMessageFromContent(
-      data.recipientJid,
-      proto.Message.fromObject({
-        groupInviteMessage: {
-          groupJid: data.groupJid,
-          inviteCode: data.inviteCode,
-          inviteExpiration: Number(data.inviteExpiration),
-          groupName: data.groupName,
-          caption: data.caption ?? 'You have been invited to join this WhatsApp group.',
-        },
-      }),
-      { userJid: data.recipientJid },
-    );
-
-    await this.client.relayMessage(data.recipientJid, message.message, { messageId: message.key.id });
+    await this.sendMessageWithTyping(data.recipientJid, {
+      groupInviteMessage: {
+        groupJid: data.groupJid,
+        inviteCode: data.inviteCode,
+        inviteExpiration: Number(data.inviteExpiration),
+        groupName: data.groupName,
+        caption: data.caption ?? 'You have been invited to join this WhatsApp group.',
+      },
+    });
   }
 
   public async updateGSetting(update: GroupUpdateSettingDto) {
