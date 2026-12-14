@@ -327,7 +327,7 @@ export type Webhook = {
 };
 export type Pusher = { ENABLED: boolean; GLOBAL?: GlobalPusher; EVENTS: EventsPusher };
 export type ConfigSessionPhone = { CLIENT: string; NAME: string };
-export type Baileys = { VERSION?: string };
+export type Baileys = { VERSION?: string; VERSION_NEGATIVE_TTL_SECONDS: number };
 export type QrCode = { LIMIT: number; COLOR: string };
 export type EvolutionBot = { ENABLED: boolean };
 export type Typebot = { ENABLED: boolean; API_VERSION: string; SEND_MEDIA_BASE64: boolean };
@@ -488,6 +488,8 @@ export class ConfigService {
       Number.isInteger(proxyConnectTimeout) && proxyConnectTimeout >= 0 && proxyConnectTimeout <= 2_147_483_647
         ? proxyConnectTimeout
         : 0;
+
+    const versionNegativeTtl = Number(process.env.CONFIG_BAILEYS_VERSION_NEGATIVE_TTL_SECONDS);
 
     return {
       SERVER: {
@@ -856,6 +858,8 @@ export class ConfigService {
       },
       BAILEYS: {
         VERSION: process.env?.CONFIG_BAILEYS_VERSION,
+        VERSION_NEGATIVE_TTL_SECONDS:
+          Number.isSafeInteger(versionNegativeTtl) && versionNegativeTtl > 0 ? versionNegativeTtl : 0,
       },
       QRCODE: {
         LIMIT: Number.parseInt(process.env.QRCODE_LIMIT) || 30,
