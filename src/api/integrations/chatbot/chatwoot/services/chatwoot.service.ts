@@ -840,8 +840,9 @@ export class ChatwootService {
         // The WhatsApp username of someone who set one, which the key carries (Baileys 7.2, and the Cloud API). For
         // someone who hides their number it is the only readable handle: the profile name can be empty, and the LID
         // is just digits. It names the contact when nothing else does, and is kept in its custom attributes.
+        const isOnlyDigits = (name: string) => /^[+\d\s]+$/.test(name);
         const username = !isGroup && !body.key.fromMe ? this.whatsappUsername(body.key) : undefined;
-        if (username && (!nameContact || /^[+\d\s]+$/.test(nameContact))) {
+        if (username && (!nameContact || isOnlyDigits(nameContact))) {
           nameContact = username;
         }
 
@@ -905,8 +906,17 @@ export class ChatwootService {
               picture_url?.profilePictureUrl?.split('#')[0].split('?')[0].split('/').pop() || '';
             const chatwootProfilePictureFile = contact?.thumbnail?.split('#')[0].split('?')[0].split('/').pop() || '';
             const pictureNeedsUpdate = waProfilePictureFile !== chatwootProfilePictureFile;
-            const nameNeedsUpdate = !contact.name || contact.name === chatId;
-            const usernameNeedsUpdate = !!username && contact.custom_attributes?.whatsapp_username !== username;
+            // A name this integration gave the contact gives way to a readable one: its id and, when the message
+            // carries a username, a name of only digits (such as its LID, kept when the LID was resolved to a phone
+            // number) or its previous username. A name an agent gave it stays.
+            const storedUsername = contact.custom_attributes?.whatsapp_username;
+            const nameNeedsUpdate =
+              !contact.name ||
+              contact.name === chatId ||
+              (!!username &&
+                nameContact !== contact.name &&
+                (isOnlyDigits(contact.name) || contact.name === storedUsername));
+            const usernameNeedsUpdate = !!username && storedUsername !== username;
             this.logger.verbose(`Picture needs update: ${pictureNeedsUpdate}`);
             this.logger.verbose(`Name needs update: ${nameNeedsUpdate}`);
             if (pictureNeedsUpdate || nameNeedsUpdate || usernameNeedsUpdate) {
