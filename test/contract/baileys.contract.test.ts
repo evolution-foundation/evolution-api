@@ -179,6 +179,22 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  it('numbers each QR code in the qrcode.updated event', async () => {
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+
+    await vi.waitFor(() =>
+      expect(emitMock.mock.calls.map(([arg]: any) => arg).filter((arg) => arg.event === 'qrcode.updated')).toHaveLength(
+        2,
+      ),
+    );
+    const counts = emitMock.mock.calls
+      .map(([arg]: any) => arg)
+      .filter((arg) => arg.event === 'qrcode.updated')
+      .map((arg) => arg.data.qrcode.count);
+    expect(counts).toEqual([1, 2]);
+  });
+
   it('reports the open state with the logged-in JID once the socket is connected', async () => {
     await socket.emitEvents({ 'connection.update': { connection: 'open' } });
 
