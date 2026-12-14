@@ -5018,10 +5018,6 @@ export class BaileysStartupService extends ChannelStartupService {
       this.labelAssociationSnapshotCollector = undefined;
     }
 
-    // Wait for LABELS_EDIT and LABELS_ASSOCIATION events to be processed
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-
-    // Return the now-updated labels from database
     return this.fetchLabels();
   }
 
