@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { validate } from 'jsonschema';
 
 import { readMessageSchema, whatsappNumberSchema } from '@validate/chat.schema';
+import { updateParticipantsSchema } from '@validate/group.schema';
 import { textMessageSchema } from '@validate/message.schema';
 
 describe('textMessageSchema', () => {
@@ -63,5 +64,23 @@ describe('readMessageSchema', () => {
   it('rejects an entry missing fromMe', () => {
     const { fromMe: _omit, ...rest } = ok;
     expect(validate({ readMessages: [rest] }, readMessageSchema).valid).toBe(false);
+  });
+});
+
+describe('updateParticipantsSchema', () => {
+  const base = {
+    groupJid: ['1203630', '00000001'].join('') + '@g.us',
+    action: 'add',
+    participants: [['5511', '900000002'].join('')],
+  };
+
+  it('accepts the invite fallback options', () => {
+    expect(
+      validate({ ...base, inviteOnAddFailure: true, inviteCaption: 'Entre no grupo' }, updateParticipantsSchema).valid,
+    ).toBe(true);
+  });
+
+  it('rejects inviteOnAddFailure that is not a boolean', () => {
+    expect(validate({ ...base, inviteOnAddFailure: 'yes' }, updateParticipantsSchema).valid).toBe(false);
   });
 });
