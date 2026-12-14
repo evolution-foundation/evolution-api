@@ -495,9 +495,14 @@ describe('ChatwootService.updateMessageStatus', () => {
       const service = withMessage(null, linked);
 
       const updating = service.updateMessageStatus(instance, 'SENT-1', 'DELIVERY_ACK');
-      await vi.runAllTimersAsync();
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(service.getMessageByKeyId).toHaveBeenCalledTimes(1);
+      expect(patched()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
       await updating;
 
+      expect(service.getMessageByKeyId).toHaveBeenCalledTimes(2);
       expect(patched()).toEqual([expect.objectContaining({ body: { status: 'delivered' } })]);
     } finally {
       vi.useRealTimers();
