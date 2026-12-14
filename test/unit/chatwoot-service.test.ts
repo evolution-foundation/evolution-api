@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
@@ -319,6 +319,83 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
     );
     expect(createMessage).toHaveBeenCalledTimes(1);
     expect(createMessage.mock.calls[0][9]).toEqual(referral);
+  });
+
+  describe('a thumbnail that fails to download', () => {
+    const image = { data: Buffer.from('not an image'), headers: { 'content-type': 'image/jpeg' } };
+    const dropped = () => new AxiosError('socket hang up', 'ECONNRESET');
+    const refused = () =>
+      new AxiosError('Request failed with status code 400', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 400,
+      } as any);
+
+    // The retries wait 1.5 s and 3 s: the fake clock runs them at once.
+    async function deliver(service: any, message: unknown) {
+      const delivering = service.eventWhatsapp('messages.upsert', instance, message);
+      await vi.runAllTimersAsync();
+      return delivering;
+    }
+
+    const fromSameAd = (id: string, thumbnailUrl: string) => {
+      const reply = { ...externalAdReply, thumbnailUrl };
+      return { ...adMessage, key: { ...adMessage.key, id }, contextInfo: { externalAdReply: reply } };
+    };
+
+    beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout'] }));
+    afterEach(() => vi.useRealTimers());
+
+    it('tries a dropped download again, and the card keeps its image', async () => {
+      const { service, sendData, createMessage } = adService();
+      const get = vi.spyOn(axios, 'get').mockRejectedValueOnce(dropped()).mockResolvedValueOnce(image);
+
+      await deliver(service, adMessage);
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(sendData).toHaveBeenCalledTimes(1);
+      expect(createMessage).not.toHaveBeenCalled();
+    });
+
+    it('gives up after three tries and sends the card as text', async () => {
+      const { service, sendData, createMessage } = adService();
+      const get = vi.spyOn(axios, 'get').mockRejectedValue(dropped());
+
+      await deliver(service, adMessage);
+
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(sendData).not.toHaveBeenCalled();
+      expect(createMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not try a download that timed out again: the message has waited long enough', async () => {
+      const { service, createMessage } = adService();
+      const get = vi
+        .spyOn(axios, 'get')
+        .mockRejectedValue(new AxiosError('timeout of 10000ms exceeded', 'ECONNABORTED'));
+
+      await deliver(service, adMessage);
+
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(createMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not try a refused URL again, and uses the last thumbnail of the same ad that downloaded', async () => {
+      const { service, sendData } = adService();
+      const get = vi
+        .spyOn(axios, 'get')
+        .mockResolvedValueOnce(image) // the first click on the ad
+        .mockRejectedValueOnce(refused()) // the second one, with a URL Meta's CDN refuses
+        .mockResolvedValueOnce(image);
+
+      await deliver(service, fromSameAd('AD-1', 'https://cdn.example.com/good.jpg'));
+      await deliver(service, fromSameAd('AD-2', 'https://cdn.example.com/refused.jpg'));
+
+      expect(get.mock.calls.map(([url]) => url)).toEqual([
+        'https://cdn.example.com/good.jpg',
+        'https://cdn.example.com/refused.jpg',
+        'https://cdn.example.com/good.jpg',
+      ]);
+      expect(sendData).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('sends the thumbnail as it came, with the ad referral, when it cannot be resized', async () => {

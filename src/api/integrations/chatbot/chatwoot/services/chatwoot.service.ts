@@ -2038,6 +2038,77 @@ export class ChatwootService {
     return messageType === 'interactiveMessage' && message.interactiveMessage?.nativeFlowMessage?.buttons?.length > 0;
   }
 
+  // How long the URL of an ad's thumbnail that downloaded is kept, for the other messages from the same ad.
+  private static readonly AD_THUMBNAIL_CACHE_SECONDS = 24 * 60 * 60;
+
+  /**
+   * The thumbnail of the ad a message comes from, or `null` when none can be downloaded.
+   *
+   * Meta sometimes sends a thumbnail URL that its own CDN refuses (400) although it has not expired, while the other
+   * messages from the same ad carry one that downloads. So the last URL of each ad (`sourceId`) that downloaded is kept
+   * for a day, and tried once when the message's own URL fails.
+   */
+  private async downloadAdThumbnail(instance: InstanceDto, adsMessage: { thumbnailUrl?: string; sourceId?: string }) {
+    const cacheKey = adsMessage.sourceId ? `${instance.instanceName}:adThumbnail-${adsMessage.sourceId}` : undefined;
+
+    const thumbnail = await this.downloadThumbnail(adsMessage.thumbnailUrl, 3);
+    if (thumbnail) {
+      if (cacheKey) {
+        await this.cache.set(cacheKey, adsMessage.thumbnailUrl, ChatwootService.AD_THUMBNAIL_CACHE_SECONDS);
+      }
+      return thumbnail;
+    }
+
+    const lastUrl = cacheKey ? await this.cache.get(cacheKey) : undefined;
+    if (!lastUrl || lastUrl === adsMessage.thumbnailUrl) {
+      return null;
+    }
+
+    this.logger.verbose(`Trying the last thumbnail of ad ${adsMessage.sourceId} that downloaded`);
+    return this.downloadThumbnail(lastUrl, 1);
+  }
+
+  /**
+   * Download a thumbnail, trying again after 1.5 s and 3 s when the failure is a passing one: a dropped connection to
+   * Meta's CDN, or a 5xx, left the card without its image while the same URL downloaded fine minutes later. A 4xx is
+   * not tried again, since waiting does not change it, and neither is a time-out or a thumbnail over the size limit.
+   */
+  private async downloadThumbnail(url: string | undefined, attempts: number) {
+    if (!url) {
+      return null;
+    }
+
+    for (let attempt = 1; ; attempt++) {
+      try {
+        // Bounded: the message waits for this download before it reaches Chatwoot. Without a timeout, a thumbnail
+        // that never arrives holds the message, the customer's own words included, for as long as the connection
+        // stays open.
+        return await axios.get(url, {
+          responseType: 'arraybuffer',
+          timeout: 10_000,
+          maxContentLength: 5 * 1024 * 1024,
+        });
+      } catch (error) {
+        this.logger.warn(`Failed to download ads thumbnail (attempt ${attempt}): ${error?.message || error}`);
+        if (attempt >= attempts || !ChatwootService.isPassingDownloadError(error)) {
+          return null;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
+      }
+    }
+  }
+
+  private static isPassingDownloadError(error: unknown) {
+    if (!axios.isAxiosError(error)) {
+      return false;
+    }
+    if (error.response) {
+      return error.response.status >= 500;
+    }
+    // The time-out (ECONNABORTED) and the size limit (ERR_BAD_RESPONSE) of this download are not passing failures.
+    return !['ECONNABORTED', 'ERR_BAD_RESPONSE', 'ERR_CANCELED'].includes(error.code);
+  }
+
   private getAdsMessage(msg: any) {
     interface AdsMessage {
       title: string;
@@ -2716,18 +2787,8 @@ export class ChatwootService {
             return send;
           };
 
-          let imgBuffer;
-          try {
-            // Bounded: the message waits for this download before it reaches Chatwoot. Without a timeout, a thumbnail
-            // that never arrives holds the message, the customer's own words included, for as long as the connection
-            // stays open.
-            imgBuffer = await axios.get(adsMessage.thumbnailUrl, {
-              responseType: 'arraybuffer',
-              timeout: 10_000,
-              maxContentLength: 5 * 1024 * 1024,
-            });
-          } catch (error) {
-            this.logger.warn(`Failed to download ads thumbnail: ${error?.message || error}`);
+          const imgBuffer = await this.downloadAdThumbnail(instance, adsMessage);
+          if (!imgBuffer) {
             return sendWithoutThumbnail();
           }
 
