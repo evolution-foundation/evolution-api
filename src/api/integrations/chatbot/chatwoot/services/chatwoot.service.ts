@@ -977,6 +977,18 @@ export class ChatwootService {
     return findByName;
   }
 
+  /**
+   * `external_echo` marks an outgoing message that was not written in Chatwoot. Every outgoing message that reaches
+   * `createMessage` or `sendData` comes from WhatsApp's own events (`fromMe`): it was sent from the phone, from WhatsApp
+   * Web or through Evolution's API. What an agent writes in Chatwoot is already there and is not sent back. Without
+   * the mark, Chatwoot can only attribute the message to the owner of the API token Evolution uses, and shows it as
+   * sent by that user. Chatwoot sets the same mark on its own channels (WhatsApp Cloud, Facebook, Instagram, TikTok)
+   * for messages sent from the native app, and shows them with the inbox's avatar instead of a user's.
+   */
+  private outgoingEchoAttributes(messageType: 'incoming' | 'outgoing' | undefined): Record<string, unknown> {
+    return messageType === 'outgoing' ? { external_echo: true } : {};
+  }
+
   public async createMessage(
     instance: InstanceDto,
     conversationId: number,
@@ -1021,8 +1033,9 @@ export class ChatwootService {
     }
 
     // Adiciona content_attributes apenas se houver dados válidos
-    if (Object.keys(filteredReplyToIds).length > 0) {
-      messageData.content_attributes = filteredReplyToIds;
+    const contentAttributes = { ...filteredReplyToIds, ...this.outgoingEchoAttributes(messageType) };
+    if (Object.keys(contentAttributes).length > 0) {
+      messageData.content_attributes = contentAttributes;
     }
 
     // Adiciona source_reply_id apenas se existir
@@ -1210,16 +1223,17 @@ export class ChatwootService {
 
     const sourceReplyId = quotedMsg?.chatwootMessageId || null;
 
+    let contentAttributes: Record<string, unknown> = this.outgoingEchoAttributes(messageType);
     if (messageBody && instance) {
       const replyToIds = await this.getReplyToIds(messageBody, instance);
 
       // Filtra valores null/undefined antes de enviar
       const filteredReplyToIds = Object.fromEntries(Object.entries(replyToIds).filter(([, value]) => value != null));
+      contentAttributes = { ...filteredReplyToIds, ...contentAttributes };
+    }
 
-      if (Object.keys(filteredReplyToIds).length > 0) {
-        const contentAttrs = JSON.stringify(filteredReplyToIds);
-        data.append('content_attributes', contentAttrs);
-      }
+    if (Object.keys(contentAttributes).length > 0) {
+      data.append('content_attributes', JSON.stringify(contentAttributes));
     }
 
     if (sourceReplyId) {
