@@ -2257,9 +2257,10 @@ export class BaileysStartupService extends ChannelStartupService {
               // old in fetchInstances until the next reconnection. Save it as soon as WhatsApp sends it. Awaited:
               // names sent back to back (Baileys emits one per own message whose pushName differs) are then written
               // in the order WhatsApp sent them. Not conditioned on the stored name: MySQL compares it without case
-              // or accents, and would skip a change like 'Jose' to 'José'.
+              // or accents, and would skip a change like 'Jose' to 'José'. '~' is no name: Baileys sets it while a
+              // pairing code is pending (requestPairingCode), until the device is paired.
               const newName = events['creds.update']?.me?.name;
-              if (newName) {
+              if (newName && newName !== '~') {
                 await this.prismaRepository.instance
                   .updateMany({ where: { id: this.instanceId }, data: { profileName: newName } })
                   .catch((error) =>

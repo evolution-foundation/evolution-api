@@ -369,6 +369,16 @@ describe('BaileysStartupService contract', () => {
     expect(prismaRef.current.instance.updateMany).not.toHaveBeenCalled();
   });
 
+  it('does not save the placeholder name Baileys sets while a pairing code is pending', async () => {
+    prismaRef.current.instance.updateMany = vi.fn(async () => ({ count: 1 }));
+
+    // requestPairingCode sets me to { id, name: '~' } and emits the whole credentials.
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: '~' }, pairingCode: 'PAIR1234' } });
+    await service.eventProcessingQueue;
+
+    expect(prismaRef.current.instance.updateMany).not.toHaveBeenCalled();
+  });
+
   it('writes profile names sent back to back in the order WhatsApp sent them', async () => {
     let stored = 'Old Name';
     let writes = 0;
