@@ -233,6 +233,25 @@ describe('BaileysStartupService contract', () => {
     expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
   });
 
+  it('marks the instance closed in the database when the QR codes run out', async () => {
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+    await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+    expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+      where: { id: 'inst-id-1' },
+      data: { connectionStatus: 'connecting' },
+    });
+
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT;
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-LAST' } });
+
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      }),
+    );
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({
