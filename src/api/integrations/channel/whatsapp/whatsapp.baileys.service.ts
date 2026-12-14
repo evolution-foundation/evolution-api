@@ -4255,7 +4255,7 @@ export class BaileysStartupService extends ChannelStartupService {
     jidMode: 'auto' | 'lid' | 'pn' = 'auto',
   ) {
     const stored = await this.prismaRepository.message.findFirst({
-      where: { instanceId: this.instanceId, key: { path: ['id'], equals: key.id } },
+      where: { instanceId: this.instanceId, key: { path: jsonPath('id'), equals: key.id } },
     });
 
     if (!stored) {
