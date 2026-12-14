@@ -1259,7 +1259,7 @@ export class ChatwootService {
 
   private isBotInitCommand(command: string): boolean {
     const normalized = command.trim().toLowerCase();
-    return normalized === 'init' || normalized === 'iniciar' || normalized.startsWith('init:');
+    return /^(init|iniciar)(:|$)/.test(normalized);
   }
 
   public async createBotMessage(
