@@ -220,6 +220,41 @@ export class BusinessStartupService extends ChannelStartupService {
   }
 
   /**
+   * The chat of a user who first wrote under their business-scoped user ID (BSUID) stays there when Meta starts
+   * sending their phone number as well, as it does once the business has written to that number. Otherwise their
+   * next message opens a second chat, and a second contact, for the same person.
+   *
+   * It applies only when this instance received the user's first message under the BSUID: a user who wrote with a
+   * visible number first keeps their number, and a message the business sent to a BSUID does not count.
+   */
+  private async keepBsuidChat(remoteJid: string, message: any, received: any): Promise<string> {
+    if (this.isCloudApiEchoPayload(received)) return remoteJid;
+
+    const bsuid = message?.from_user_id ?? received?.contacts?.[0]?.user_id;
+    if (!bsuid || !isBsuid(bsuid) || createJid(bsuid) === remoteJid) return remoteJid;
+
+    const bsuidJid = createJid(bsuid);
+    const firstIncoming = (jid: string) =>
+      this.prismaRepository.message.findFirst({
+        where: {
+          instanceId: this.instanceId,
+          AND: [
+            { key: { path: jsonPath('remoteJid'), equals: jid } },
+            { key: { path: jsonPath('fromMe'), equals: false } },
+          ],
+        },
+        orderBy: { messageTimestamp: 'asc' },
+        select: { messageTimestamp: true },
+      });
+
+    const [underBsuid, underNumber] = await Promise.all([firstIncoming(bsuidJid), firstIncoming(remoteJid)]);
+    const startedUnderBsuid =
+      underBsuid && (!underNumber || Number(underBsuid.messageTimestamp) < Number(underNumber.messageTimestamp));
+
+    return startedUnderBsuid ? bsuidJid : remoteJid;
+  }
+
+  /**
    * Who a message goes to: a phone number in `to`, a business-scoped user ID (BSUID) whole in `recipient`, as the
    * Cloud API requires. The digits of a BSUID alone are someone else's number, or nobody's.
    */
@@ -524,7 +559,7 @@ export class BusinessStartupService extends ChannelStartupService {
         const remoteId = this.resolveMessageRemoteId(message, received);
         if (!remoteId) return;
 
-        const remoteJid = createJid(remoteId);
+        const remoteJid = await this.keepBsuidChat(createJid(remoteId), message, received);
         const contact = await this.prismaRepository.contact.findFirst({
           where: { instanceId: this.instanceId, remoteJid },
         });

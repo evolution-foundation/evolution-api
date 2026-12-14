@@ -24,7 +24,7 @@ function fakeService(stored: Record<string, any> = {}) {
     getIdMedia: vi.fn().mockResolvedValue('media-id'),
     prismaRepository: {
       message: {
-        findFirst: vi.fn(async ({ where }) => stored[where.key.equals] ?? null),
+        findFirst: vi.fn(async ({ where }) => stored[where.key?.equals] ?? null),
         create: vi.fn(),
       },
       messageUpdate: { create: vi.fn() },
@@ -201,5 +201,79 @@ describe('BusinessStartupService, business-scoped user IDs (BSUID)', () => {
     await service.messageHandle({ statuses: [{ id: 'wamid.out', status: 'read', recipient_user_id: bsuid }] }, {}, {});
 
     expect(updatedIds(service)).toEqual(['wamid.out']);
+  });
+});
+
+describe('BusinessStartupService, a user who first wrote under their BSUID', () => {
+  const bsuid = 'US.13491208655302741918';
+
+  // Meta adds the phone number once the business has written to it: `from` and `wa_id` come along with the BSUID.
+  const withNumber = (text: string): any => ({
+    metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+    contacts: [{ profile: { name: 'Maria' }, wa_id: number, user_id: bsuid }],
+    messages: [
+      {
+        from: number,
+        from_user_id: bsuid,
+        id: 'wamid.next',
+        timestamp: '1700000500',
+        type: 'text',
+        text: { body: text },
+      },
+    ],
+  });
+
+  // The instance's stored messages, filtered as the database would filter them.
+  function withHistory(history: { remoteJid: string; fromMe: boolean; messageTimestamp: number }[]) {
+    const service = fakeService();
+    service.prismaRepository.message.findFirst = vi.fn(async ({ where }) => {
+      if (!where.AND) return null;
+      const matches = history.filter((stored) => where.AND.every(({ key }) => stored[key.path[0]] === key.equals));
+      return matches.sort((a, b) => a.messageTimestamp - b.messageTimestamp)[0] ?? null;
+    });
+    return service;
+  }
+
+  const filedUnder = (service: any) =>
+    service.sendDataWebhook.mock.calls.find(([event]) => event === Events.MESSAGES_UPSERT)?.[1].key.remoteJid;
+
+  it('keeps the BSUID chat when Meta starts sending the phone number too', async () => {
+    const service = withHistory([{ remoteJid: bsuid, fromMe: false, messageTimestamp: 1700000000 }]);
+
+    await service.messageHandle(withNumber('ok, thanks'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(filedUnder(service)).toBe(bsuid);
+  });
+
+  it('keeps the phone number of a user who wrote with it first', async () => {
+    const service = withHistory([
+      { remoteJid, fromMe: false, messageTimestamp: 1700000000 },
+      { remoteJid: bsuid, fromMe: false, messageTimestamp: 1700000100 },
+    ]);
+
+    await service.messageHandle(withNumber('hello again'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(filedUnder(service)).toBe(remoteJid);
+  });
+
+  it('does not count a message the business sent to the BSUID', async () => {
+    const service = withHistory([{ remoteJid: bsuid, fromMe: true, messageTimestamp: 1700000000 }]);
+
+    await service.messageHandle(withNumber('who is this?'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(filedUnder(service)).toBe(remoteJid);
+  });
+
+  it('looks nothing up for a message that comes without a BSUID', async () => {
+    const service = withHistory([]);
+    const received = withNumber('hi');
+    delete received.messages[0].from_user_id;
+    received.contacts[0] = { profile: { name: 'Maria' }, wa_id: number };
+
+    await service.messageHandle(received, { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    const lookups = service.prismaRepository.message.findFirst.mock.calls.filter(([args]) => args.where.AND);
+    expect(lookups).toEqual([]);
+    expect(filedUnder(service)).toBe(remoteJid);
   });
 });
