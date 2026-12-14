@@ -114,6 +114,7 @@ import makeWASocket, {
   generateMessageIDV2,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
+  getBinaryNodeChild,
   GetCatalogOptions,
   getContentType,
   getDevice,
@@ -2134,7 +2135,7 @@ export class BaileysStartupService extends ChannelStartupService {
         this.sendDataWebhook(Events.GROUP_PARTICIPANTS_UPDATE, participantsUpdate);
       }
 
-      this.updateGroupMetadataCache(participantsUpdate.id);
+      this.syncGroupMetadataCache(participantsUpdate);
     },
   };
 
@@ -4147,7 +4148,9 @@ export class BaileysStartupService extends ChannelStartupService {
     // GROUPS
     const groups = await Promise.all(
       jids.groups.map(async ({ jid, number }) => {
-        const group = await this.findGroup({ groupJid: jid }, 'inner');
+        // Reuse the same metadata cache used by the send path. A fresh
+        // groupMetadata request here added a redundant WhatsApp round-trip.
+        const group = await this.getGroupMetadataCache(jid);
 
         if (!group) {
           return new OnWhatsAppDto(jid, false, number);
@@ -4940,6 +4943,24 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  // A group the instance was removed from would otherwise keep answering as existing from the cache.
+  private async syncGroupMetadataCache(update: { id: string; participants: unknown[]; action: string }) {
+    const ownJids = [this.instance.wuid, this.client?.user?.id, this.client?.user?.lid]
+      .filter(Boolean)
+      .map((jid) => jidNormalizedUser(jid));
+    const removedSelf =
+      update.action === 'remove' &&
+      update.participants.some((participant: any) =>
+        [participant, participant?.id, participant?.phoneNumber, participant?.lid].some(
+          (jid) => typeof jid === 'string' && ownJids.includes(jidNormalizedUser(jid)),
+        ),
+      );
+
+    if (!removedSelf) return this.updateGroupMetadataCache(update.id);
+
+    await groupMetadataCache.delete(update.id).catch((error) => this.logger.error(error));
+  }
+
   private getGroupMetadataCache = async (groupJid: string) => {
     if (!isJidGroup(groupJid)) return null;
 
@@ -5212,15 +5233,89 @@ export class BaileysStartupService extends ChannelStartupService {
   public async updateGParticipant(update: GroupUpdateParticipantDto) {
     try {
       const participants = update.participants.map((p) => createJid(p));
-      const updateParticipants = await this.client.groupParticipantsUpdate(
+      const updateParticipants = (await this.client.groupParticipantsUpdate(
         update.groupJid,
         participants,
         update.action,
-      );
+      )) as any[];
+
+      if (update.action === 'add' && update.inviteOnAddFailure) {
+        const metadata = await this.client.groupMetadata(update.groupJid).catch(() => null);
+
+        for (const participant of updateParticipants) {
+          if (participant.status !== '403') {
+            continue;
+          }
+
+          const addRequest = getBinaryNodeChild(participant.content, 'add_request');
+          const inviteCode = addRequest?.attrs?.code;
+          const inviteExpiration = addRequest?.attrs?.expiration;
+
+          if (!inviteCode || !inviteExpiration) {
+            participant.invite = {
+              sent: false,
+              reason: 'missing_add_request',
+            };
+            continue;
+          }
+
+          try {
+            await this.sendGroupInviteV4({
+              groupJid: update.groupJid,
+              recipientJid: participant.jid,
+              inviteCode,
+              inviteExpiration,
+              groupName: metadata?.subject ?? '',
+              caption: update.inviteCaption,
+            });
+
+            participant.invite = {
+              sent: true,
+              code: inviteCode,
+              expiration: inviteExpiration,
+            };
+          } catch (error) {
+            this.logger.error([
+              'Failed to send WhatsApp group invite',
+              {
+                groupJid: update.groupJid,
+                participantJid: participant.jid,
+                error: error?.message ?? error?.toString(),
+                stack: error?.stack,
+              },
+            ]);
+
+            participant.invite = {
+              sent: false,
+              reason: 'send_failed',
+            };
+          }
+        }
+      }
+
       return { updateParticipants: updateParticipants };
     } catch (error) {
       throw new BadRequestException('Error updating participants', error.toString());
     }
+  }
+
+  private async sendGroupInviteV4(data: {
+    groupJid: string;
+    recipientJid: string;
+    inviteCode: string;
+    inviteExpiration: string | number;
+    groupName: string;
+    caption?: string;
+  }) {
+    await this.sendMessageWithTyping(data.recipientJid, {
+      groupInviteMessage: {
+        groupJid: data.groupJid,
+        inviteCode: data.inviteCode,
+        inviteExpiration: Number(data.inviteExpiration),
+        groupName: data.groupName,
+        caption: data.caption ?? 'You have been invited to join this WhatsApp group.',
+      },
+    });
   }
 
   public async updateGSetting(update: GroupUpdateSettingDto) {
@@ -5253,6 +5348,7 @@ export class BaileysStartupService extends ChannelStartupService {
   public async leaveGroup(id: GroupJid) {
     try {
       await this.client.groupLeave(id.groupJid);
+      await groupMetadataCache.delete(id.groupJid).catch((error) => this.logger.error(error));
       return { groupJid: id.groupJid, leave: true };
     } catch (error) {
       throw new BadRequestException('Unable to leave the group', error.toString());
