@@ -85,6 +85,17 @@ describe('BaileysStartupService.syncLabels', () => {
     );
   });
 
+  it('answers as soon as the label events are processed, without a fixed wait', async () => {
+    const { service } = fakeService([association(chatA, 'label-1')]);
+    let answered = false;
+
+    const done = service.syncLabels().then(() => (answered = true));
+    for (let i = 0; i < 20 && !answered; i++) await Promise.resolve();
+
+    expect(answered).toBe(true);
+    await done;
+  });
+
   it('keeps the chat labels when the resync brings no label state', async () => {
     const { service } = fakeService([]);
 
