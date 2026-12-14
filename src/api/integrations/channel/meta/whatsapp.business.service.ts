@@ -1,4 +1,4 @@
-import { NumberBusiness } from '@api/dto/chat.dto';
+import { NumberBusiness, ReadMessageDto } from '@api/dto/chat.dto';
 import {
   ContactMessage,
   MediaMessage,
@@ -34,6 +34,8 @@ import EventEmitter2 from 'eventemitter2';
 import FormData from 'form-data';
 import mimeTypes from 'mime-types';
 import { join } from 'path';
+
+import { buildCloudApiStatusUpdate, getCloudApiStatusAction } from './cloud-api-status';
 
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
@@ -781,7 +783,11 @@ export class BusinessStartupService extends ChannelStartupService {
           // await this.client.readMessages([received.key]);
         }
 
-        this.logger.log(messageRaw);
+        this.logger.verbose({
+          event: Events.MESSAGES_UPSERT,
+          messageType: messageRaw.messageType,
+          fromMe: messageRaw.key?.fromMe === true,
+        });
 
         sendTelemetry(`received.message.${messageRaw.messageType ?? 'unknown'}`);
 
@@ -862,11 +868,17 @@ export class BusinessStartupService extends ChannelStartupService {
       }
       if (received.statuses) {
         for await (const item of received.statuses) {
+          const action = getCloudApiStatusAction(item);
+          if (!action) {
+            this.logger.verbose('Ignoring webhook status without a valid id, status, or deletion signal');
+            continue;
+          }
+
           const remoteId = item?.recipient_id ?? this.phoneNumber;
           if (!remoteId) continue;
 
           const key: any = {
-            id: item.id,
+            id: action.id,
             remoteJid: createJid(remoteId),
             fromMe: this.isCloudApiStatusFromMe(item, received),
           };
@@ -896,7 +908,7 @@ export class BusinessStartupService extends ChannelStartupService {
               key.fromMe = findMessageKey.fromMe;
             }
 
-            if (item.message === null && item.status === undefined) {
+            if (action.type === 'delete') {
               this.sendDataWebhook(Events.MESSAGES_DELETE, key);
 
               const message: any = {
@@ -924,24 +936,17 @@ export class BusinessStartupService extends ChannelStartupService {
               continue;
             }
 
-            const message: any = {
-              messageId: findMessage.id,
-              keyId: key.id,
-              remoteJid: key.remoteJid,
-              fromMe: key.fromMe,
-              participant: key?.remoteJid,
-              status: item.status.toUpperCase(),
-              instanceId: this.instanceId,
-            };
+            const update = buildCloudApiStatusUpdate(action, findMessage.id, key, this.instanceId);
+            if (!update) continue;
 
-            this.sendDataWebhook(Events.MESSAGES_UPDATE, message);
+            this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event);
 
             await this.prismaRepository.messageUpdate.create({
-              data: message,
+              data: update.data,
             });
 
             if (findMessage.webhookUrl) {
-              await axios.post(findMessage.webhookUrl, message);
+              await axios.post(findMessage.webhookUrl, update.data);
             }
           }
         }
@@ -1174,6 +1179,37 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['buttons']) {
+          const ctaUrlButton = message['buttons'].find((button) => button.type === 'cta_url');
+          if (ctaUrlButton) {
+            // WhatsApp Cloud API CTA URL button: a single tappable link button in a
+            // free-form (session) message. It cannot be combined with reply buttons.
+            content = {
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: number.replace(/\D/g, ''),
+              type: 'interactive',
+              interactive: {
+                type: 'cta_url',
+                body: {
+                  text: message['text'] || 'Select',
+                },
+                action: {
+                  name: 'cta_url',
+                  parameters: {
+                    display_text: ctaUrlButton.displayText ?? ctaUrlButton.url,
+                    url: ctaUrlButton.url,
+                  },
+                },
+              },
+            };
+            if (quoted) {
+              content.context = { message_id: quoted.id };
+            }
+            message = {
+              conversation: `${message['text'] || 'Select'}\n▶️ ${ctaUrlButton.displayText ?? ctaUrlButton.url}: ${ctaUrlButton.url}\n`,
+            };
+            return await this.post(content, 'messages');
+          }
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
@@ -1192,7 +1228,7 @@ export class BusinessStartupService extends ChannelStartupService {
           quoted ? (content.context = { message_id: quoted.id }) : content;
           let formattedText = '';
           for (const item of message['buttons']) {
-            formattedText += `▶️ ${item.reply?.title}\n`;
+            formattedText += `▶️ ${item.reply?.title ?? item.displayText}\n`;
           }
           message = { conversation: `${message['text'] || 'Select'}\n` + formattedText };
           return await this.post(content, 'messages');
@@ -1268,7 +1304,11 @@ export class BusinessStartupService extends ChannelStartupService {
         source: 'unknown',
       };
 
-      this.logger.log(messageRaw);
+      this.logger.verbose({
+        event: Events.SEND_MESSAGE,
+        messageType: messageRaw.messageType,
+        fromMe: messageRaw.key?.fromMe === true,
+      });
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
@@ -1558,11 +1598,26 @@ export class BusinessStartupService extends ChannelStartupService {
       throw new BadRequestException('Button texts cannot be repeated', 'Button IDs cannot be repeated.');
     }
 
+    // Meta limits the cta_url display text to 20 characters.
+    const invalidUrlButton = data.buttons.find(
+      (btn) => btn.type === 'url' && (!btn.displayText || btn.displayText.length > 20),
+    );
+    if (invalidUrlButton) {
+      throw new BadRequestException('A url button needs a displayText of up to 20 characters');
+    }
+
     return await this.sendMessageWithTyping(
       data.number,
       {
         text: !embeddedMedia?.mediaKey ? data.title : undefined,
         buttons: data.buttons.map((button) => {
+          if (button.type === 'url' && button.url) {
+            return {
+              type: 'cta_url',
+              displayText: button.displayText,
+              url: button.url,
+            };
+          }
           return {
             type: 'reply',
             reply: {
@@ -1787,6 +1842,15 @@ export class BusinessStartupService extends ChannelStartupService {
   public async pollMessage() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
+  public async pollVoteMessage() {
+    throw new BadRequestException('Método não disponível na WhatsApp Business API');
+  }
+  public async productMessage() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async eventResponseMessage() {
+    throw new BadRequestException('Método não disponível na WhatsApp Business API');
+  }
   public async statusMessage() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
@@ -1796,8 +1860,61 @@ export class BusinessStartupService extends ChannelStartupService {
   public async whatsappNumber() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
-  public async markMessageAsRead() {
-    throw new BadRequestException('Method not available on WhatsApp Business API');
+  public async markMessageAsRead(data: ReadMessageDto) {
+    try {
+      if (!data?.readMessages || data.readMessages.length === 0) {
+        throw new BadRequestException('readMessages must contain at least one message');
+      }
+
+      if (!this.token || !this.number) {
+        throw new BadRequestException('Instance token (Meta Access Token) or number (Phone Number ID) not configured');
+      }
+
+      for (const read of data.readMessages) {
+        const messageId = read?.id;
+
+        if (!messageId) {
+          throw new BadRequestException('Each readMessages entry must contain an id (wamid)');
+        }
+
+        const content = {
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: messageId,
+        };
+
+        const result = await this.post(content, 'messages');
+
+        // Meta returns { success: true } for status updates, while post() resolves
+        // with the Graph API error payload on failure — treat any error/message
+        // shaped response as a failure.
+        const isError =
+          !result ||
+          (result as any)?.error ||
+          (result as any)?.error_data ||
+          ((result as any)?.success !== true &&
+            !(result as any)?.messages &&
+            typeof (result as any)?.message === 'string');
+
+        if (isError) {
+          const metaMessage =
+            (result as any)?.error?.message ||
+            (result as any)?.message ||
+            JSON.stringify(result ?? 'Unknown Meta API error');
+          this.logger.error(`Meta markMessageAsRead failed for ${messageId}: ${metaMessage}`);
+          throw new BadRequestException(`Failed to mark message as read: ${metaMessage}`);
+        }
+      }
+
+      return { message: 'Messages marked as read', read: 'success' };
+    } catch (error) {
+      if (error?.status) {
+        throw error;
+      }
+
+      this.logger.error(`Error marking message as read: ${error?.toString()}`);
+      throw new BadRequestException('Failed to mark message as read', error?.toString());
+    }
   }
   public async archiveChat() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
@@ -1824,6 +1941,9 @@ export class BusinessStartupService extends ChannelStartupService {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async fetchBusinessProfile() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async updateContact() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async updateProfileName() {
@@ -1893,6 +2013,9 @@ export class BusinessStartupService extends ChannelStartupService {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async fetchLabels() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async syncLabels() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async handleLabel() {

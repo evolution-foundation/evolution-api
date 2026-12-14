@@ -68,6 +68,28 @@ describe('BusinessStartupService.messageHandle, status batches', () => {
   });
 });
 
+describe('BusinessStartupService.messageHandle, invalid and failed statuses', () => {
+  it('skips a status without a status value and keeps going', async () => {
+    const service = fakeService({ 'wamid.a': storedMessage('wamid.a'), 'wamid.b': storedMessage('wamid.b') });
+    const broken = { id: 'wamid.a', recipient_id: number };
+
+    await service.messageHandle({ statuses: [broken, status('wamid.b')] }, {}, {});
+
+    expect(updatedIds(service)).toEqual(['wamid.b']);
+  });
+
+  it('sends the Meta errors of a failed status in the webhook, without storing them', async () => {
+    const service = fakeService({ 'wamid.a': storedMessage('wamid.a') });
+    const errors = [{ code: 131026, title: 'Message undeliverable' }];
+
+    await service.messageHandle({ statuses: [status('wamid.a', { status: 'failed', errors })] }, {}, {});
+
+    const [, event] = service.sendDataWebhook.mock.calls.find(([e]) => e === Events.MESSAGES_UPDATE);
+    expect(event).toEqual(expect.objectContaining({ keyId: 'wamid.a', status: 'FAILED', errors }));
+    expect(service.prismaRepository.messageUpdate.create.mock.calls[0][0].data).not.toHaveProperty('errors');
+  });
+});
+
 describe('BusinessStartupService.audioWhatsapp', () => {
   it('sends audio from a URL without a file extension, as Chatwoot attachments are served', async () => {
     const service = fakeService();
@@ -222,5 +244,106 @@ describe('BusinessStartupService, Chatwoot settings before the first message', (
     await service.connectToWhatsapp(webhook);
 
     expect(service.eventHandler).toHaveBeenCalled();
+  });
+});
+
+describe('BusinessStartupService.buttonMessage, link buttons', () => {
+  it('sends a url button as an interactive cta_url message', async () => {
+    const service = fakeService();
+    const url = 'https://example.com/order/42';
+
+    await service.buttonMessage({
+      number,
+      title: 'Your order',
+      buttons: [{ type: 'url', displayText: 'Track order', url }],
+    });
+
+    expect(service.post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'interactive',
+        interactive: {
+          type: 'cta_url',
+          body: { text: 'Your order' },
+          action: { name: 'cta_url', parameters: { display_text: 'Track order', url } },
+        },
+      }),
+      'messages',
+    );
+  });
+
+  it.each([
+    ['without a display text', undefined],
+    ['with a display text longer than 20 characters', 'Track your order right now'],
+  ])('rejects a url button %s before calling Meta', async (_case, displayText) => {
+    const service = fakeService();
+
+    await expect(
+      service.buttonMessage({
+        number,
+        title: 'Your order',
+        buttons: [{ type: 'url', displayText, url: 'https://example.com/order/42' }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(service.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps reply buttons as an interactive button message', async () => {
+    const service = fakeService();
+
+    await service.buttonMessage({
+      number,
+      title: 'Pick one',
+      buttons: [
+        { type: 'reply', displayText: 'Yes', id: 'yes' },
+        { type: 'reply', displayText: 'No', id: 'no' },
+      ],
+    });
+
+    const [content] = service.post.mock.calls[0];
+    expect(content.interactive.type).toBe('button');
+    expect(content.interactive.action.buttons).toEqual([
+      { type: 'reply', reply: { title: 'Yes', id: 'yes' } },
+      { type: 'reply', reply: { title: 'No', id: 'no' } },
+    ]);
+  });
+});
+
+describe('BusinessStartupService.markMessageAsRead', () => {
+  const read = (id: string) => ({ id, fromMe: false, remoteJid });
+
+  function readService(post = vi.fn().mockResolvedValue({ success: true })) {
+    const service = fakeService();
+    Object.assign(service.instance, { token: 'meta-access-token', number: 'phone-number-id' });
+    service.post = post;
+    return service;
+  }
+
+  it('sends a read status to Meta for each message', async () => {
+    const service = readService();
+
+    const result = await service.markMessageAsRead({ readMessages: [read('wamid.a'), read('wamid.b')] });
+
+    expect(service.post.mock.calls).toEqual([
+      [{ messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.a' }, 'messages'],
+      [{ messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.b' }, 'messages'],
+    ]);
+    expect(result).toEqual({ message: 'Messages marked as read', read: 'success' });
+  });
+
+  it('fails with the Meta error message when Meta rejects the status', async () => {
+    const post = vi.fn().mockResolvedValue({ message: 'Invalid parameter', type: 'OAuthException', code: 100 });
+    const service = readService(post);
+
+    await expect(service.markMessageAsRead({ readMessages: [read('wamid.a')] })).rejects.toMatchObject({
+      status: 400,
+      message: [expect.stringContaining('Invalid parameter')],
+    });
+  });
+
+  it('rejects an empty list without calling Meta', async () => {
+    const service = readService();
+
+    await expect(service.markMessageAsRead({ readMessages: [] })).rejects.toMatchObject({ status: 400 });
+    expect(service.post).not.toHaveBeenCalled();
   });
 });
