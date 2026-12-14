@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import http from 'http';
+import { inspect } from 'util';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Fake WhatsApp socket shared with the mocked `makeWASocket` below.
@@ -705,6 +706,47 @@ describe('BaileysStartupService contract', () => {
       expect.anything(),
     );
     expect(result).toEqual(expect.objectContaining({ key: expect.objectContaining({ id: 'SENT1' }) }));
+  });
+
+  describe('logs', () => {
+    const secret = 'texto-secreto-123';
+    const contact = ['5511', '900000077'].join('');
+    const logged = () => {
+      const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      return () => spy.mock.calls.map((args) => args.map((arg) => inspect(arg, { depth: 10 })).join(' ')).join('\n');
+    };
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('do not print the text or the sender of a received message', async () => {
+      const output = logged();
+      await socket.emitEvents({
+        'messages.upsert': {
+          type: 'notify',
+          messages: [
+            {
+              key: { id: 'LOG-1', remoteJid: `${contact}@s.whatsapp.net`, fromMe: false },
+              pushName: 'Maria',
+              message: { conversation: secret },
+              messageTimestamp: 1700000000,
+            },
+          ],
+        },
+      });
+      await service.eventProcessingQueue;
+
+      expect(output()).not.toContain(secret);
+      expect(output()).not.toContain(contact);
+    });
+
+    it('do not print the text or the recipient of a sent message', async () => {
+      const output = logged();
+
+      await service.textMessage({ number: contact, text: secret });
+
+      expect(output()).not.toContain(secret);
+      expect(output()).not.toContain(contact);
+    });
   });
 });
 
