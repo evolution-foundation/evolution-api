@@ -112,6 +112,37 @@ export class BusinessStartupService extends ChannelStartupService {
     return null;
   }
 
+  /**
+   * The number's name and picture as Meta has them now: the display name Meta approved (`verified_name`) and the
+   * picture of the business profile. While a new display name is under review, Meta keeps returning the approved one,
+   * and `new_display_name` / `new_name_status` (PENDING_REVIEW) say so: nothing can hurry the review.
+   */
+  public async refreshProfile(): Promise<wa.RefreshedProfile> {
+    const { URL: url, VERSION: version } = this.configService.get<WaBusiness>('WA_BUSINESS');
+    const graph = async (path: string) => {
+      try {
+        const response = await axios.get(`${url}/${version}/${path}`, {
+          headers: { Authorization: `Bearer ${this.token}` },
+          timeout: 15_000,
+        });
+        return response.data;
+      } catch (error) {
+        throw new Error(`Meta: ${error?.response?.data?.error?.message ?? error?.message ?? error}`);
+      }
+    };
+
+    const phone = await graph(`${this.number}?fields=verified_name,new_display_name,new_name_status`);
+    const profile = await graph(`${this.number}/whatsapp_business_profile?fields=profile_picture_url`);
+
+    return {
+      reachable: true,
+      profileName: phone?.verified_name || undefined,
+      profilePicUrl: profile?.data?.[0]?.profile_picture_url ?? null,
+      newDisplayName: phone?.new_display_name ?? null,
+      nameStatus: phone?.new_name_status ?? null,
+    };
+  }
+
   public async setWhatsappBusinessProfile(data: NumberBusiness): Promise<any> {
     const content = {
       messaging_product: 'whatsapp',

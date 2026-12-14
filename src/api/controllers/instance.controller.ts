@@ -405,6 +405,64 @@ export class InstanceController {
     };
   }
 
+  /**
+   * Asks WhatsApp (QR) or Meta (Cloud API) for the account's current name and picture, and saves them. An instance
+   * only stores them when it connects: a name or a picture changed later on the phone, or in WhatsApp Manager, did not
+   * reach `fetchInstances` until the next reconnection.
+   */
+  public async refreshProfile({ instanceName }: InstanceDto) {
+    const service = this.waMonitor.waInstances[instanceName];
+    const instance = await this.prismaRepository.instance.findUnique({ where: { name: instanceName } });
+    if (!service || !instance) {
+      throw new BadRequestException('The "' + instanceName + '" instance does not exist');
+    }
+    // EvoHub and the other channels built on the Cloud API service reach WhatsApp through their own route and token.
+    if (
+      instance.integration !== Integration.WHATSAPP_BAILEYS &&
+      instance.integration !== Integration.WHATSAPP_BUSINESS
+    ) {
+      throw new BadRequestException(`Refreshing the profile is not available for ${instance.integration} instances`);
+    }
+
+    let live: wa.RefreshedProfile;
+    try {
+      live = await service.refreshProfile();
+    } catch (error) {
+      throw new InternalServerErrorException(error?.message ?? String(error));
+    }
+    if (!live.reachable) {
+      throw new BadRequestException('The "' + instanceName + '" instance is not connected');
+    }
+
+    const before = { profileName: instance.profileName, profilePicUrl: instance.profilePicUrl };
+    const after = {
+      profileName: live.profileName || instance.profileName,
+      profilePicUrl: live.profilePicUrl === undefined ? instance.profilePicUrl : live.profilePicUrl,
+    };
+    // A picture's URL changes on every request (it is signed and expires: `oh`, `oe`), so comparing URLs would report
+    // a new picture every time. What changes with the photo is the file id in the path.
+    const pictureId = (url?: string | null) => url?.match(/\/v\/[^/]+\/(\d+_\d+)_/)?.[1] ?? url ?? null;
+    const nameChanged = after.profileName !== before.profileName;
+    const pictureChanged = pictureId(after.profilePicUrl) !== pictureId(before.profilePicUrl);
+
+    // A fresh URL of the same picture is saved as well: the stored one expires.
+    if (nameChanged || after.profilePicUrl !== before.profilePicUrl) {
+      await this.prismaRepository.instance.update({ where: { id: instance.id }, data: after });
+    }
+
+    return {
+      instance: {
+        instanceName,
+        updated: nameChanged || pictureChanged,
+        nameChanged,
+        pictureChanged,
+        ...(live.nameStatus ? { newDisplayName: live.newDisplayName, nameStatus: live.nameStatus } : {}),
+        before,
+        after,
+      },
+    };
+  }
+
   public async fetchInstances({ instanceName, instanceId, number }: InstanceDto, key: string) {
     const env = this.configService.get<Auth>('AUTHENTICATION').API_KEY;
 

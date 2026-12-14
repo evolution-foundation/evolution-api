@@ -403,6 +403,80 @@ export class BaileysStartupService extends ChannelStartupService {
     return profileName;
   }
 
+  /**
+   * The account's name and picture as WhatsApp has them now. The instance only stores them when it connects, so a name
+   * or a picture changed later on the phone did not reach the API until the next reconnection.
+   *
+   * The name does not come from a query: WhatsApp keeps it in the app state (`pushNameSetting`, in the `critical_block`
+   * collection) and tells linked devices of a change with a `server_sync` notice. A session that missed the notice keeps
+   * the old name, and writes it again on every reconnection. Re-syncing the collection brings the change: Baileys then
+   * updates `creds.me.name`. For a WhatsApp Business account, the name people see is the business name, which is
+   * neither there nor in the business profile: it is the verified name certificate, asked for separately, and it wins.
+   */
+  public async refreshProfile(): Promise<wa.RefreshedProfile> {
+    if (this.stateConnection?.state !== 'open') {
+      return { reachable: false };
+    }
+
+    try {
+      await this.client.resyncAppState(['critical_block'], false);
+    } catch (error) {
+      this.logger.warn(`App state resync failed for ${this.instance.name}: ${error?.message ?? error}`);
+    }
+
+    const verifiedName = await this.fetchVerifiedName(this.instance.wuid);
+    const profileName = verifiedName || (await this.getProfileName()) || undefined;
+    const profilePicUrl = await this.fetchOwnPictureUrl();
+    if (profilePicUrl !== undefined) {
+      this.instance.profilePictureUrl = profilePicUrl;
+    }
+
+    return { reachable: true, profileName, profilePicUrl };
+  }
+
+  /**
+   * The account's own picture: its URL, `null` when it has none (WhatsApp answers 404, or without a picture), and
+   * `undefined` when it could not be read, so the saved one is not cleared by a time-out.
+   */
+  private async fetchOwnPictureUrl(): Promise<string | null | undefined> {
+    try {
+      return (await this.client.profilePictureUrl(this.instance.wuid, 'image')) ?? null;
+    } catch (error) {
+      if (error?.data === 404) {
+        return null;
+      }
+      this.logger.warn(`Could not read the picture of ${this.instance.name}: ${error?.message ?? error}`);
+      return undefined;
+    }
+  }
+
+  /**
+   * The business name of a WhatsApp Business account, from its verified name certificate; `null` if it has none. It is
+   * the certificate Baileys decodes from an incoming message (`verifiedBizName`), asked for with the same `w:biz` query
+   * Baileys uses for the business profile.
+   */
+  private async fetchVerifiedName(jid: string): Promise<string | null> {
+    try {
+      const result = await this.client.query({
+        tag: 'iq',
+        attrs: { to: 's.whatsapp.net', xmlns: 'w:biz', type: 'get' },
+        content: [{ tag: 'verified_name', attrs: { jid: jidNormalizedUser(jid) } }],
+      });
+      const node = (Array.isArray(result?.content) ? (result.content as BinaryNode[]) : []).find(
+        (child) => child.tag === 'verified_name',
+      );
+      if (!(node?.content instanceof Uint8Array)) {
+        return null;
+      }
+
+      const certificate = proto.VerifiedNameCertificate.decode(node.content);
+      return proto.VerifiedNameCertificate.Details.decode(certificate.details).verifiedName || null;
+    } catch (error) {
+      this.logger.warn(`Could not fetch the verified name of ${jid}: ${error?.message ?? error}`);
+      return null;
+    }
+  }
+
   public async getProfileStatus() {
     const status = await this.client.fetchStatus(this.instance.wuid);
 
