@@ -421,6 +421,10 @@ export class ChatwootService {
         if (existingContact) {
           const contactId = existingContact.id;
           await this.addLabelToContact(this.provider.nameInbox, contactId);
+          // The custom attributes it was to be created with (the WhatsApp username) still go to that contact.
+          if (customAttributes) {
+            await this.updateContact(instance, contactId, { custom_attributes: customAttributes });
+          }
           return existingContact;
         }
       }
