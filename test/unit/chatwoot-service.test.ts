@@ -93,6 +93,39 @@ describe('ChatwootService.createContact', () => {
     expect(client.contacts.create.mock.calls[0][0].data).not.toHaveProperty('phone_number');
     expect(client.contacts.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ identifier: lid }));
   });
+
+  // Two instances of the same number create the same contact in the same second: Chatwoot can answer the loser 500.
+  const raceWith = (status: number) => {
+    const { service, client } = buildService();
+    client.contacts.create = vi.fn(async () => {
+      throw Object.assign(new Error('create failed'), { status });
+    });
+    const existing = { id: 12, identifier: phoneJid };
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue(existing);
+    return { service, existing };
+  };
+
+  it('finds the contact another instance just created when Chatwoot answers 500', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const { service, existing } = raceWith(500);
+
+      const creating = service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
+      await vi.runAllTimersAsync();
+
+      expect(await creating).toEqual(existing);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still finds it after a 422', async () => {
+    const { service, existing } = raceWith(422);
+
+    expect(await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid)).toEqual(
+      existing,
+    );
+  });
 });
 
 describe('ChatwootService.createConversation', () => {
