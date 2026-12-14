@@ -209,3 +209,71 @@ describe('ChatwootService.eventWhatsapp', () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('ChatwootService.updateMessageStatus', () => {
+  const linked = { chatwootMessageId: 501, chatwootConversationId: 1 };
+
+  const withMessage = (...found: unknown[]) => {
+    const { service } = buildService();
+    const lookup = vi.spyOn(service, 'getMessageByKeyId');
+    for (const result of found) lookup.mockResolvedValueOnce(result);
+    return service;
+  };
+
+  const patched = () =>
+    chatwootRequest.mock.calls
+      .filter(([, options]: any) => options.method === 'PATCH')
+      .map(([, options]: any) => options);
+
+  it.each([
+    ['DELIVERY_ACK', 'delivered'],
+    ['DELIVERED', 'delivered'],
+    ['READ', 'read'],
+    ['PLAYED', 'read'],
+  ])('passes %s to the Chatwoot message as %s', async (whatsappStatus, chatwootStatus) => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', whatsappStatus);
+
+    expect(patched()).toEqual([
+      expect.objectContaining({
+        url: '/api/v1/accounts/1/conversations/1/messages/501',
+        body: { status: chatwootStatus },
+      }),
+    ]);
+  });
+
+  it('marks a failed message failed, with the error', async () => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'FAILED', 'Message undeliverable');
+
+    expect(patched()).toEqual([
+      expect.objectContaining({ body: { status: 'failed', external_error: 'Message undeliverable' } }),
+    ]);
+  });
+
+  it('does not send the statuses Chatwoot already shows', async () => {
+    const service = withMessage(linked, linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'SERVER_ACK');
+    await service.updateMessageStatus(instance, 'SENT-1', 'PENDING');
+
+    expect(patched()).toEqual([]);
+  });
+
+  it('waits for a message sent from Chatwoot to be linked to it before giving up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const service = withMessage(null, linked);
+
+      const updating = service.updateMessageStatus(instance, 'SENT-1', 'DELIVERY_ACK');
+      await vi.runAllTimersAsync();
+      await updating;
+
+      expect(patched()).toEqual([expect.objectContaining({ body: { status: 'delivered' } })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

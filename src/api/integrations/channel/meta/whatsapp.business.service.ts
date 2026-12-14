@@ -929,6 +929,17 @@ export class BusinessStartupService extends ChannelStartupService {
               data: message,
             });
 
+            // The delivery status reaches the Chatwoot copy of the message too, with Meta's reason when it failed.
+            if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+              const error = item.errors?.[0];
+              this.chatwootService.updateMessageStatus(
+                { instanceName: this.instance.name, instanceId: this.instanceId },
+                key.id,
+                message.status,
+                error?.error_data?.details || error?.title || error?.message,
+              );
+            }
+
             if (findMessage.webhookUrl) {
               await axios.post(findMessage.webhookUrl, message);
             }

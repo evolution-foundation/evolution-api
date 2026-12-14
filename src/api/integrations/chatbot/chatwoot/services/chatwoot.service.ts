@@ -48,6 +48,19 @@ export class ChatwootService {
   // Lock polling delay
   private readonly LOCK_POLLING_DELAY_MS = 300; // Delay between lock status checks
 
+  // WhatsApp (Baileys) and Meta (Cloud API) message statuses, as Chatwoot names them. "sent" is left out on purpose.
+  private static readonly MESSAGE_STATUSES: Record<string, 'delivered' | 'read' | 'failed'> = {
+    DELIVERY_ACK: 'delivered',
+    DELIVERED: 'delivered',
+    READ: 'read',
+    PLAYED: 'read',
+    ERROR: 'failed',
+    FAILED: 'failed',
+  };
+
+  // How long updateMessageStatus() waits for a message sent from Chatwoot to be linked to it.
+  private static readonly STATUS_LINK_WAIT_MS = 3_000;
+
   private provider: any;
 
   // Cache para deduplicação de orderMessage (evita mensagens duplicadas)
@@ -1788,6 +1801,50 @@ export class ChatwootService {
       } catch (error) {
         this.logger.error(`Error updating Chatwoot message source ID: ${error}`);
       }
+    }
+  }
+
+  /**
+   * Pass the WhatsApp delivery status of a message on to its Chatwoot copy: delivered, read or failed.
+   *
+   * In an API inbox, which is what this integration uses, Chatwoot shows the ticks of an outgoing message from its
+   * `status`, and only the external system can set it (`PATCH .../messages/:id`, API inboxes only). Evolution stored
+   * the statuses from WhatsApp and Meta but never passed them on, so every message stayed "sent" in Chatwoot.
+   *
+   * "sent" is not passed: Chatwoot creates the message with it. A status that arrives out of order does no harm,
+   * since Chatwoot does not move a message back from read to delivered.
+   */
+  public async updateMessageStatus(instance: InstanceDto, keyId: string, whatsappStatus: string, error?: string) {
+    const status = ChatwootService.MESSAGE_STATUSES[String(whatsappStatus ?? '').toUpperCase()];
+    if (!status || !keyId) {
+      return;
+    }
+
+    try {
+      // A message sent from Chatwoot is linked to its Chatwoot id once it has been sent, and the first status can
+      // arrive before that: look again once after a short wait.
+      let message = await this.getMessageByKeyId(instance, keyId);
+      if (!message?.chatwootMessageId) {
+        await new Promise((resolve) => setTimeout(resolve, ChatwootService.STATUS_LINK_WAIT_MS));
+        message = await this.getMessageByKeyId(instance, keyId);
+      }
+      if (!message?.chatwootMessageId || !message?.chatwootConversationId) {
+        return;
+      }
+
+      const client = await this.clientCw(instance);
+      if (!client) {
+        return;
+      }
+      const { accountId } = this.provider;
+
+      await chatwootRequest(this.getClientCwConfig(), {
+        method: 'PATCH',
+        url: `/api/v1/accounts/${accountId}/conversations/${message.chatwootConversationId}/messages/${message.chatwootMessageId}`,
+        body: { status, ...(status === 'failed' && error ? { external_error: String(error).slice(0, 250) } : {}) },
+      });
+    } catch (e) {
+      this.logger.warn(`Could not pass the ${status} status of ${keyId} to Chatwoot: ${e}`);
     }
   }
 
