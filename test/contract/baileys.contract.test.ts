@@ -120,7 +120,7 @@ describe('BaileysStartupService contract', () => {
               model,
               delegate(
                 model === 'instance'
-                  ? { update: vi.fn(async () => ({})) }
+                  ? { update: vi.fn(async () => ({})), findUnique: vi.fn(async () => null) }
                   : model === 'message'
                     ? {
                         create: vi.fn(async ({ data }: any) => ({ id: 'row-1', ...data })),
@@ -177,6 +177,82 @@ describe('BaileysStartupService contract', () => {
       where: { id: 'inst-id-1' },
       data: { connectionStatus: 'connecting' },
     });
+  });
+
+  it('numbers each QR code in the qrcode.updated event', async () => {
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+
+    await vi.waitFor(() =>
+      expect(emitMock.mock.calls.map(([arg]: any) => arg).filter((arg) => arg.event === 'qrcode.updated')).toHaveLength(
+        2,
+      ),
+    );
+    const counts = emitMock.mock.calls
+      .map(([arg]: any) => arg)
+      .filter((arg) => arg.event === 'qrcode.updated')
+      .map((arg) => arg.data.qrcode.count);
+    expect(counts).toEqual([1, 2]);
+  });
+
+  it('stores the instance as connecting while the socket connects without a QR code', async () => {
+    prismaRef.current.instance.update.mockClear();
+
+    await socket.emitEvents({ 'connection.update': { connection: 'connecting' } });
+
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'connecting' },
+      }),
+    );
+  });
+
+  it('stores the open state again after the status was changed outside this socket', async () => {
+    await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'open' }) }),
+      ),
+    );
+
+    // Another path (logout cleanup, instance cleanup) wrote the status straight to the database.
+    prismaRef.current.instance.findUnique.mockResolvedValue({ connectionStatus: 'close' });
+    prismaRef.current.instance.update.mockClear();
+
+    await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'open' }) }),
+      ),
+    );
+  });
+
+  it('closes the previous socket when it connects again', async () => {
+    const previous = socket;
+    socket = fakeSocket();
+    socketRef.current = socket;
+
+    await service.connectToWhatsapp();
+
+    expect(previous.end).toHaveBeenCalled();
+    expect(previous.ws.close).toHaveBeenCalled();
+    expect(service.client).toBe(socket);
+  });
+
+  it('ignores connection updates from a socket that was already replaced', async () => {
+    const replaced = socket;
+    socket = fakeSocket();
+    socketRef.current = socket;
+    await service.connectToWhatsapp();
+    prismaRef.current.instance.update.mockClear();
+
+    await replaced.emitEvents({ 'connection.update': { connection: 'open' } });
+    await service.eventProcessingQueue;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(service.connectionStatus.state).not.toBe('open');
+    expect(prismaRef.current.instance.update).not.toHaveBeenCalled();
   });
 
   it('reports the open state with the logged-in JID once the socket is connected', async () => {
@@ -277,6 +353,66 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(1);
       expect(reconnect).toHaveBeenCalledTimes(2);
+    });
+
+    it('restarts on a new socket without a second reconnect from the closed one', async () => {
+      pair();
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await service.restartConnection();
+      expect(reconnect).toHaveBeenCalledTimes(1);
+
+      // The closed socket reports its own close with the error it was ended with.
+      const [restartError] = socket.end.mock.calls.at(-1);
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: restartError } },
+      });
+      await service.eventProcessingQueue;
+      await new Promise((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('stores the instance as closed while it waits to reconnect', async () => {
+      pair();
+      vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+      prismaRef.current.instance.update.mockClear();
+
+      await close(408);
+      await vi.waitFor(() =>
+        expect(prismaRef.current.instance.update).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'close' }) }),
+        ),
+      );
+    });
+
+    it('stops reconnecting after the configured number of attempts and says so', async () => {
+      pair();
+      const { ReconnectCircuit } = await import('@api/integrations/channel/whatsapp/baileys-reconnect');
+      service.reconnectCircuit = new ReconnectCircuit({
+        MAX_ATTEMPTS: 2,
+        CIRCUIT_MAX_DROPS: 0,
+        CIRCUIT_WINDOW_MS: 1_800_000,
+        STABLE_MS: 120_000,
+      });
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(428);
+      vi.advanceTimersByTime(3_000);
+      await close(428);
+      vi.advanceTimersByTime(6_000);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+
+      await close(428);
+      vi.advanceTimersByTime(60_000);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'connection.update',
+          data: expect.objectContaining({ state: 'close', reconnectStopped: 'attemptLimit' }),
+        }),
+      );
     });
 
     it('stays closed on 408 before pairing, when the QR codes ran out', async () => {
