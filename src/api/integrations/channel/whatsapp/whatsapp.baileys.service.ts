@@ -2201,6 +2201,28 @@ export class BaileysStartupService extends ChannelStartupService {
   };
 
   /**
+   * Address a key sent to a LID by the phone number behind it, when known (its `remoteJidAlt`, else Baileys' LID
+   * mapping), keeping the LID as `remoteJidAlt`: the same swap messages.upsert does for incoming messages.
+   */
+  private async addressByPhoneNumber(key: any): Promise<void> {
+    if (!key?.remoteJid?.endsWith('@lid')) {
+      return;
+    }
+
+    const phoneNumber =
+      key.remoteJidAlt && !key.remoteJidAlt.endsWith('@lid')
+        ? key.remoteJidAlt
+        : await this.client?.signalRepository?.lidMapping?.getPNForLID(key.remoteJid).catch(() => null);
+    if (!phoneNumber) {
+      return;
+    }
+
+    key.remoteJidAlt = key.remoteJid;
+    key.remoteJid = jidNormalizedUser(phoneNumber);
+    key.addressingMode = 'pn';
+  }
+
+  /**
    * Where to send the msgCall reply. A caller reached by LID is answered on their
    * phone number when it is known (sent with the offer, or mapped), otherwise on
    * the LID itself: a caller who has never messaged this number has no mapping yet,
@@ -2858,6 +2880,10 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       const messageRaw = this.prepareMessage(messageSent) as any;
+
+      // A message sent to someone by their LID goes to their phone number's chat when Baileys knows it, like their
+      // incoming messages; otherwise the same person is stored as two chats.
+      await this.addressByPhoneNumber(messageRaw.key);
 
       const isMedia =
         messageSent?.message?.imageMessage ||
