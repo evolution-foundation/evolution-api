@@ -337,26 +337,81 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
       expect(text).not.toContain('Welcome message');
     });
 
-    // The image Chatwoot receives, as width x height.
+    const red = 0xff0000ff;
+    const green = 0x00ff00ff;
+    const blue = 0x0000ffff;
+
+    // The image Chatwoot receives for a creative with a red band at the top and a green one at the bottom, which a
+    // crop of its middle would cut off: its size, and the colour near its top and near its bottom.
     async function sentImage(width: number, height: number) {
       const { service, sendData } = adService();
-      const creative = await new Jimp({ width, height, color: 0x3366ccff }).getBuffer(JimpMime.png);
-      vi.spyOn(axios, 'get').mockResolvedValue({ data: creative, headers: { 'content-type': 'image/png' } });
+      const creative = new Jimp({ width, height, color: blue });
+      const band = Math.ceil(height / 20);
+      creative.scan(0, 0, width, band, (_x, _y, i) => creative.bitmap.data.writeUInt32BE(red, i));
+      creative.scan(0, height - band, width, band, (_x, _y, i) => creative.bitmap.data.writeUInt32BE(green, i));
+      const data = await creative.getBuffer(JimpMime.png);
+      vi.spyOn(axios, 'get').mockResolvedValue({ data, headers: { 'content-type': 'image/png' } });
 
       await service.eventWhatsapp('messages.upsert', instance, adMessage);
 
       const chunks: Buffer[] = [];
       for await (const chunk of sendData.mock.calls[0][1] as Readable) chunks.push(chunk);
-      const { bitmap } = await Jimp.read(Buffer.concat(chunks));
-      return `${bitmap.width}x${bitmap.height}`;
+      const sent = await Jimp.read(Buffer.concat(chunks));
+      const { width: w, height: h } = sent.bitmap;
+      const colour = (y: number) => sent.getPixelColor(Math.floor(w / 2), y);
+      return { size: `${w}x${h}`, top: colour(1), bottom: colour(h - 2) };
     }
 
     it('sends the whole ad image, not a 320x180 crop of it', async () => {
-      expect(await sentImage(600, 600)).toBe('600x600');
+      expect(await sentImage(600, 600)).toEqual({ size: '600x600', top: red, bottom: green });
     });
 
-    it('scales a large image down to 800 px wide, keeping its proportions', async () => {
-      expect(await sentImage(1080, 1350)).toBe('800x1000');
+    it('scales a large image down to 800 px wide, keeping its proportions and all of it', async () => {
+      expect(await sentImage(1080, 1350)).toEqual({ size: '800x1000', top: red, bottom: green });
+    });
+
+    it('scales a very tall image down to 1600 px high', async () => {
+      expect((await sentImage(400, 6000)).size).toBe('107x1600');
+    });
+
+    it('does not call a link preview an ad', async () => {
+      const preview = { title: 'Our menu', body: 'See it online', sourceUrl: 'https://example.com/menu' };
+
+      const text = await cardText({ externalAdReply: preview });
+
+      expect(text).not.toMatch(/From (an|a Facebook|an Instagram) ad/);
+    });
+
+    it('trusts the app WhatsApp names over the link of the ad', async () => {
+      const reply = { ...externalAdReply, sourceUrl: 'https://www.instagram.com/p/abc' };
+
+      expect(await cardText({ entryPointConversionApp: 'facebook', externalAdReply: reply })).toContain(
+        '_From a Facebook ad_',
+      );
+    });
+
+    it('reads the host of the link, not its path', async () => {
+      const reply = { ...externalAdReply, sourceUrl: 'https://example.com/promo?from=instagram' };
+
+      expect(await cardText({ externalAdReply: reply })).toContain('_From an ad_');
+    });
+
+    it('reads the app from whichever context holds the ad', async () => {
+      const { service, createMessage } = adService();
+      vi.spyOn(axios, 'get').mockRejectedValue(new Error('403 Forbidden'));
+      const nested = {
+        key: adMessage.key,
+        pushName: 'Maria',
+        message: {
+          conversation: 'Quero saber mais',
+          contextInfo: { entryPointConversionApp: 'instagram', externalAdReply },
+        },
+        messageType: 'conversation',
+      };
+
+      await service.eventWhatsapp('messages.upsert', instance, nested);
+
+      expect(createMessage.mock.calls[0][2]).toContain('_From an Instagram ad_');
     });
   });
 
