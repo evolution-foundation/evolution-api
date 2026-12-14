@@ -252,6 +252,32 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  it('ends the pairing without waiting for the database write when the QR codes run out', async () => {
+    const emit = vi.spyOn(service.eventEmitter, 'emit');
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT;
+    prismaRef.current.instance.update.mockImplementationOnce(() => new Promise(() => undefined));
+
+    void service.connectionUpdate({ qr: 'QR-LAST' });
+
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      }),
+    );
+    expect(emit).toHaveBeenCalledWith('no.connection', 'contract-inst');
+  });
+
+  it('ends the pairing even when the database cannot mark the instance closed', async () => {
+    const emit = vi.spyOn(service.eventEmitter, 'emit');
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT;
+    prismaRef.current.instance.update.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(service.connectionUpdate({ qr: 'QR-LAST' })).resolves.toBeUndefined();
+
+    expect(emit).toHaveBeenCalledWith('no.connection', 'contract-inst');
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({
