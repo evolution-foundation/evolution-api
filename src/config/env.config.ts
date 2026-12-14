@@ -477,11 +477,13 @@ export class ConfigService {
     // Must exceed the idle timeout of pooled clients (Go net/http: 90 s) so the client closes idle sockets first.
     // Only positive integers are accepted; 0 would disable the timeout and negatives break headersTimeout.
     const keepAliveTimeout = Number.parseInt(process.env?.SERVER_KEEPALIVE_TIMEOUT);
-    const proxyConnectTimeout = Number(process.env.PROXY_CONNECT_TIMEOUT_MS?.trim() || '30000');
+
+    // Off by default: a deadline would start failing proxies that take longer to open a tunnel today.
+    const proxyConnectTimeout = Number(process.env.PROXY_CONNECT_TIMEOUT_MS?.trim() || '0');
     const proxyConnectTimeoutMs =
       Number.isInteger(proxyConnectTimeout) && proxyConnectTimeout >= 0 && proxyConnectTimeout <= 2_147_483_647
         ? proxyConnectTimeout
-        : 30000;
+        : 0;
 
     return {
       SERVER: {
