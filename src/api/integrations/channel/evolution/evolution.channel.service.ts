@@ -215,7 +215,7 @@ export class EvolutionStartupService extends ChannelStartupService {
           data: messageRaw,
         });
 
-        await this.updateContact({
+        await this.upsertContact({
           remoteJid: messageRaw.key.remoteJid,
           pushName: messageRaw.pushName,
           profilePicUrl: received.profilePicUrl,
@@ -226,7 +226,7 @@ export class EvolutionStartupService extends ChannelStartupService {
     }
   }
 
-  private async updateContact(data: { remoteJid: string; pushName?: string; profilePicUrl?: string }) {
+  private async upsertContact(data: { remoteJid: string; pushName?: string; profilePicUrl?: string }) {
     const contactRaw: any = {
       remoteJid: data.remoteJid,
       pushName: data?.pushName,
@@ -793,6 +793,9 @@ export class EvolutionStartupService extends ChannelStartupService {
   public async pollVoteMessage() {
     throw new BadRequestException('Método não disponível no Evolution Channel');
   }
+  public async productMessage() {
+    throw new BadRequestException('Method not available on Evolution Channel');
+  }
   public async eventResponseMessage() {
     throw new BadRequestException('Método não disponível no Evolution Channel');
   }
@@ -833,6 +836,9 @@ export class EvolutionStartupService extends ChannelStartupService {
     throw new BadRequestException('Method not available on Evolution Channel');
   }
   public async fetchBusinessProfile() {
+    throw new BadRequestException('Method not available on Evolution Channel');
+  }
+  public async updateContact() {
     throw new BadRequestException('Method not available on Evolution Channel');
   }
   public async updateProfileName() {
