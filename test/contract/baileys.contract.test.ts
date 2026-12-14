@@ -728,6 +728,23 @@ describe('BaileysStartupService contract', () => {
     expect(result).toEqual(expect.objectContaining({ key: expect.objectContaining({ id: 'SENT1' }) }));
   });
 
+  it('copies a text sent through the API to Chatwoot with copySentMessage, which links the copy', async () => {
+    const get = service.configService.get.bind(service.configService);
+    vi.spyOn(service.configService, 'get').mockImplementation((key: string) =>
+      key === 'CHATWOOT' ? { ...get(key), ENABLED: true } : get(key),
+    );
+    service.localChatwoot.enabled = true;
+    service.chatwootService = { copySentMessage: vi.fn(async () => undefined), eventWhatsapp: vi.fn() };
+
+    await service.textMessage({ number: '5511999999999', text: 'olá' });
+
+    expect(service.chatwootService.copySentMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: 'inst-id-1' }),
+      expect.objectContaining({ key: expect.objectContaining({ id: 'SENT1', fromMe: true }) }),
+    );
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
+  });
+
   describe('logs', () => {
     const secret = 'texto-secreto-123';
     const contact = ['5511', '900000077'].join('');

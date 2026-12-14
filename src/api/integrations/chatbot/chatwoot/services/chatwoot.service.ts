@@ -65,7 +65,8 @@ export class ChatwootService {
     FAILED: 'failed',
   };
 
-  // How long updateMessageStatus() waits for a message sent from Chatwoot to be linked to it.
+  // How long updateMessageStatus() waits for a sent message to be linked to its Chatwoot copy, and copySentMessage()
+  // for the channel to store the message it links.
   private static readonly STATUS_LINK_WAIT_MS = 3_000;
 
   private provider: any;
@@ -1955,6 +1956,41 @@ export class ChatwootService {
       } catch (error) {
         this.logger.error(`Error updating Chatwoot message source ID: ${error}`);
       }
+    }
+
+    return result;
+  }
+
+  /**
+   * Copy a message sent through Evolution's API to Chatwoot, as `eventWhatsapp(SEND_MESSAGE)` does, and link the
+   * stored message to that copy, as is done for messages sent from Chatwoot and for incoming ones. Without the link,
+   * updateMessageStatus() cannot find the copy, and the delivery status of the message never reaches Chatwoot.
+   *
+   * Callers do not wait for it, so a slow Chatwoot does not hold the send. The channel stores the message while the
+   * copy is being created, so a message not stored yet is looked up once more after a short wait.
+   */
+  public async copySentMessage(instance: InstanceDto, message: any) {
+    try {
+      const copy = await this.eventWhatsapp(Events.SEND_MESSAGE, instance, message);
+      if (!copy?.id) {
+        return copy;
+      }
+
+      const ids: ChatwootMessage = {
+        messageId: copy.id,
+        inboxId: copy.inbox_id,
+        conversationId: copy.conversation_id,
+      };
+
+      const linked = await this.updateChatwootMessageId(message, ids, instance);
+      if (!linked) {
+        await new Promise((resolve) => setTimeout(resolve, ChatwootService.STATUS_LINK_WAIT_MS));
+        await this.updateChatwootMessageId(message, ids, instance);
+      }
+
+      return copy;
+    } catch (error) {
+      this.logger.warn(`Could not link ${message?.key?.id} to its Chatwoot copy: ${error}`);
     }
   }
 

@@ -2880,8 +2880,7 @@ export class BaileysStartupService extends ChannelStartupService {
       const isVideo = messageSent?.message?.videoMessage;
 
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled && !isIntegration) {
-        this.chatwootService.eventWhatsapp(
-          Events.SEND_MESSAGE,
+        this.chatwootService.copySentMessage(
           { instanceName: this.instance.name, instanceId: this.instanceId },
           messageRaw,
         );

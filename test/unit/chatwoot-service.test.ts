@@ -459,3 +459,58 @@ describe('ChatwootService.updateMessageStatus', () => {
     }
   });
 });
+
+describe('ChatwootService.copySentMessage, a message sent through the API', () => {
+  const sentByApi = {
+    key: { id: 'API-1', remoteJid: phoneJid, fromMe: true },
+    message: { conversation: 'Your appointment is tomorrow at 10' },
+    messageType: 'conversation',
+  };
+  const copy = { id: 77, inbox_id: 7, conversation_id: 42 };
+
+  // `rows`: what each UPDATE of the link affects, in order.
+  function withCopy(created: unknown, rows: number[] = [1]) {
+    const { service } = buildService();
+    const eventWhatsapp = vi.spyOn(service, 'eventWhatsapp').mockResolvedValue(created);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const executeRaw = vi.fn(async () => 0);
+    for (const affected of rows) executeRaw.mockResolvedValueOnce(affected);
+    service.prismaRepository.$executeRaw = executeRaw;
+    return { service, eventWhatsapp, executeRaw };
+  }
+
+  // The values each UPDATE writes and filters by (the SQL is a tagged template: the values follow the strings).
+  const updates = (executeRaw: any) => executeRaw.mock.calls.map(([, ...values]) => values);
+
+  it('creates the copy and links the stored message to it', async () => {
+    const { service, eventWhatsapp, executeRaw } = withCopy(copy);
+
+    await service.copySentMessage(instance, sentByApi);
+
+    expect(eventWhatsapp).toHaveBeenCalledWith('send.message', instance, sentByApi);
+    expect(updates(executeRaw)).toEqual([expect.arrayContaining([77, 42, 7, instance.instanceId, 'API-1'])]);
+  });
+
+  it('links the message once more when the channel had not stored it yet', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const { service, executeRaw } = withCopy(copy, [0, 1]);
+
+      const copying = service.copySentMessage(instance, sentByApi);
+      await vi.runAllTimersAsync();
+      await copying;
+
+      expect(executeRaw).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('links nothing when Chatwoot did not create a copy', async () => {
+    const { service, executeRaw } = withCopy(undefined);
+
+    await service.copySentMessage(instance, sentByApi);
+
+    expect(executeRaw).not.toHaveBeenCalled();
+  });
+});

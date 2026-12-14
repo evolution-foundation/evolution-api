@@ -172,3 +172,20 @@ describe('BusinessStartupService, delivery status to Chatwoot', () => {
     );
   });
 });
+
+describe('BusinessStartupService, a message sent through the API with Chatwoot on', () => {
+  it('copies it to Chatwoot with copySentMessage, which links the copy for its delivery status', async () => {
+    const service = fakeService();
+    service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
+    service.localChatwoot = { enabled: true };
+    service.chatwootService = { copySentMessage: vi.fn(async () => undefined), eventWhatsapp: vi.fn() };
+
+    await service.textMessage({ number, text: 'hello' });
+
+    expect(service.chatwootService.copySentMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: 'instance-id' }),
+      expect.objectContaining({ key: expect.objectContaining({ id: 'wamid.sent', fromMe: true }) }),
+    );
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
+  });
+});
