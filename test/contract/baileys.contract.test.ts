@@ -440,6 +440,66 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  describe('logout', () => {
+    const open = async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+    };
+
+    it('waits for WhatsApp to confirm the removal of the linked device before logging out and closing the socket', async () => {
+      await open();
+      const steps: string[] = [];
+      socket.query = vi.fn(async () => {
+        steps.push('removal confirmed');
+        return { tag: 'iq', attrs: { type: 'result' } };
+      });
+      socket.logout = vi.fn(async () => {
+        steps.push('logout');
+      });
+      socket.end = vi.fn(() => {
+        steps.push('end');
+      });
+
+      await service.logoutInstance();
+
+      expect(socket.query).toHaveBeenCalledWith(
+        {
+          tag: 'iq',
+          attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'md' },
+          content: [{ tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } }],
+        },
+        expect.any(Number),
+      );
+      expect(steps).toEqual(['removal confirmed', 'logout', 'end']);
+    });
+
+    it('still logs out and clears the session when WhatsApp does not answer the removal', async () => {
+      await open();
+      socket.query = vi.fn(async () => {
+        throw new Error('Timed Out');
+      });
+
+      await service.logoutInstance();
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('close');
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+    });
+
+    it('does not ask WhatsApp to remove a device when the connection is not open', async () => {
+      socket.query = vi.fn();
+
+      await service.logoutInstance();
+
+      expect(socket.query).not.toHaveBeenCalled();
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('connection lifecycle and events', () => {
     const jid = ['5511', '900000003@s.whatsapp.net'].join('');
     const group = ['120363', '000000001@g.us'].join('');
