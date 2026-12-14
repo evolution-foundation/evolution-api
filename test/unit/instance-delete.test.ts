@@ -65,9 +65,9 @@ describe('WAMonitoringService remove.instance', () => {
 
 describe('WAMonitoringService.cleaningUp', () => {
   // Called for every removed instance and on logout.instance: by then the stored credentials are gone.
-  const monitorWith = (redis: { ENABLED: boolean; SAVE_INSTANCES: boolean }) => {
+  const monitorWith = (redis: { ENABLED: boolean; SAVE_INSTANCES: boolean }, saveInstancesInDatabase = true) => {
     const config: Record<string, unknown> = {
-      DATABASE: { SAVE_DATA: { INSTANCE: true } },
+      DATABASE: { SAVE_DATA: { INSTANCE: saveInstancesInDatabase } },
       CACHE: { REDIS: redis },
       PROVIDER: { ENABLED: false },
     };
@@ -107,6 +107,16 @@ describe('WAMonitoringService.cleaningUp', () => {
 
     expect(cache.delete).toHaveBeenCalledWith('gone');
     expect(cache.delete).toHaveBeenCalledWith('instance-id');
+  });
+
+  it('deletes the auth state of the running instance by its id when instances are not saved in the database', async () => {
+    const { monitor, cache } = monitorWith({ ENABLED: true, SAVE_INSTANCES: true }, false);
+    monitor.waInstances.gone = { instanceId: 'running-instance-id' };
+
+    await monitor.cleaningUp('gone');
+
+    expect(cache.delete).toHaveBeenCalledWith('gone');
+    expect(cache.delete).toHaveBeenCalledWith('running-instance-id');
   });
 
   it('does not touch Redis when it is disabled', async () => {

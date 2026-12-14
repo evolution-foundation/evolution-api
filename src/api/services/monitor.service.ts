@@ -184,8 +184,10 @@ export class WAMonitoringService {
       // With Redis enabled, the Prisma auth state keeps every Baileys key but `creds` in this hash,
       // CACHE_REDIS_SAVE_INSTANCES or not (useMultiFileAuthStatePrisma), the same way the folder removed
       // above keeps them without Redis. The creds were just deleted, so these keys can never be used again.
-      if (instanceDbId) {
-        await this.cache.delete(instanceDbId);
+      // Without the database (Redis auth state), the hash is still named after the id of the running instance.
+      const instanceId = instanceDbId ?? this.waInstances[instanceName]?.instanceId;
+      if (instanceId) {
+        await this.cache.delete(instanceId);
       }
     }
 
