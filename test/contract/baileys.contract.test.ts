@@ -355,7 +355,7 @@ describe('BaileysStartupService contract', () => {
     await service.eventProcessingQueue;
 
     expect(prismaRef.current.instance.updateMany).toHaveBeenCalledWith({
-      where: { id: 'inst-id-1', OR: [{ profileName: null }, { profileName: { not: 'New Name' } }] },
+      where: { id: 'inst-id-1' },
       data: { profileName: 'New Name' },
     });
   });
@@ -393,6 +393,33 @@ describe('BaileysStartupService contract', () => {
     await service.eventProcessingQueue;
 
     expect(stored).toBe('Second Name');
+  });
+
+  it('saves a name that changes only in case or accents, which MySQL compares as equal', async () => {
+    // On MySQL the Instance table is utf8mb4_unicode_ci, where 'Jose' and 'José' compare as equal.
+    const equalOnMysql = (a: unknown, b: unknown) =>
+      typeof a === 'string' && typeof b === 'string'
+        ? a.localeCompare(b, 'en', { sensitivity: 'base' }) === 0
+        : a === b;
+    const row: Record<string, unknown> = { id: 'inst-id-1', profileName: 'Jose' };
+    const matches = (where: Record<string, any>): boolean =>
+      Object.entries(where).every(([field, condition]) =>
+        field === 'OR'
+          ? condition.some(matches)
+          : condition !== null && typeof condition === 'object'
+            ? !equalOnMysql(row[field], condition.not)
+            : equalOnMysql(row[field], condition),
+      );
+    prismaRef.current.instance.updateMany = vi.fn(async ({ where, data }: any) => {
+      if (!matches(where)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'José' } } });
+    await service.eventProcessingQueue;
+
+    expect(row.profileName).toBe('José');
   });
 
   describe('message lookup for Baileys', () => {
