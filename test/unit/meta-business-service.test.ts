@@ -110,3 +110,34 @@ describe('BusinessStartupService.audioWhatsapp', () => {
     expect(media.mimetype).toBe('audio/mpeg');
   });
 });
+
+describe('BusinessStartupService.templateMessage, the text stored for a sent template', () => {
+  const definition = {
+    name: 'appointment_reminder',
+    language: 'en_US',
+    components: [{ type: 'BODY', text: 'Hi {{1}}, see you tomorrow.' }],
+  };
+
+  const send = async (found: unknown) => {
+    const service = fakeService();
+    service.instance.businessId = 'waba-1';
+    service.getTemplateDefinition = vi.fn(async () => found);
+
+    await service.templateMessage({
+      number,
+      name: 'appointment_reminder',
+      language: 'en_US',
+      components: [{ type: 'body', parameters: [{ type: 'text', text: 'Maria' }] }],
+    });
+
+    return service.prismaRepository.message.create.mock.calls[0][0].data.message;
+  };
+
+  it('stores the text the recipient reads, with its variables filled in', async () => {
+    expect(await send(definition)).toEqual(expect.objectContaining({ conversation: 'Hi Maria, see you tomorrow.' }));
+  });
+
+  it('falls back to the template name when Meta does not give its definition', async () => {
+    expect(await send(undefined)).toEqual(expect.objectContaining({ conversation: '▶️appointment_reminder◀️' }));
+  });
+});

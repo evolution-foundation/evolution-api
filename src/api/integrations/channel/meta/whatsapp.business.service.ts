@@ -27,6 +27,7 @@ import { detectAudioType } from '@utils/detectAudioType';
 import { jsonPath } from '@utils/jsonPath';
 import { normalizeFileName } from '@utils/normalizeSendMessageOptions';
 import { status } from '@utils/renderStatus';
+import { renderTemplateText } from '@utils/renderTemplateText';
 import { sendTelemetry } from '@utils/sendTelemetry';
 import axios from 'axios';
 import { arrayUnique, isURL } from 'class-validator';
@@ -76,6 +77,45 @@ export class BusinessStartupService extends ChannelStartupService {
 
   private isMediaMessage(message: any) {
     return message.document || message.image || message.audio || message.video;
+  }
+
+  // Template definitions read from Meta, kept 15 minutes: a batch of reminders asks once, not once per message.
+  private static readonly templateDefinitions = new Map<string, { until: number; definition: any }>();
+
+  /**
+   * A template's definition (its components), to store the text of a template that was sent. Bounded to 5 s and never
+   * throws: without it, the caller stores the template's name.
+   */
+  private async getTemplateDefinition(name: string, language?: string): Promise<any | undefined> {
+    const businessId = this.instance?.businessId;
+    if (!businessId || !name) {
+      return undefined;
+    }
+
+    const cacheKey = `${businessId}|${name}|${language ?? ''}`;
+    const cached = BusinessStartupService.templateDefinitions.get(cacheKey);
+    if (cached && cached.until > Date.now()) {
+      return cached.definition;
+    }
+
+    try {
+      const urlServer = this.configService.get<WaBusiness>('WA_BUSINESS').URL;
+      const version = this.configService.get<WaBusiness>('WA_BUSINESS').VERSION;
+      const { data } = await axios.get(`${urlServer}/${version}/${businessId}/message_templates`, {
+        params: { name, fields: 'name,language,components' },
+        headers: { Authorization: `Bearer ${this.token}` },
+        timeout: 5_000,
+      });
+      const matches = (Array.isArray(data?.data) ? data.data : []).filter((template: any) => template?.name === name);
+      const definition = matches.find((template: any) => template.language === language) ?? matches[0];
+      if (definition) {
+        BusinessStartupService.templateDefinitions.set(cacheKey, { until: Date.now() + 15 * 60_000, definition });
+      }
+      return definition;
+    } catch (error) {
+      this.logger.warn(`Could not read the definition of template ${name} from Meta: ${error?.message ?? error}`);
+      return undefined;
+    }
   }
 
   protected async post(message: any, params: string) {
@@ -1236,8 +1276,14 @@ export class BusinessStartupService extends ChannelStartupService {
             },
           };
           quoted ? (content.context = { message_id: quoted.id }) : content;
-          message = { conversation: `▶️${message['template']['name']}◀️` };
-          return await this.post(content, 'messages');
+          const templateSent = await this.post(content, 'messages');
+          // What is stored, and copied to Chatwoot, is the text the recipient reads, built after sending so the send
+          // is not delayed. The template's name remains the fallback when Meta does not give its definition.
+          const definition = await this.getTemplateDefinition(content.template.name, content.template.language?.code);
+          message = {
+            conversation: renderTemplateText(definition, content.template.components) ?? `▶️${content.template.name}◀️`,
+          };
+          return templateSent;
         }
       })();
 
