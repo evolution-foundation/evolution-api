@@ -392,6 +392,42 @@ describe('BaileysStartupService contract', () => {
       expect(instanceEvents).not.toHaveBeenCalledWith('logout.instance', expect.anything(), expect.anything());
       expect(emitMock).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'status.instance' }));
     });
+
+    it('closes the websocket of the replaced socket when ending it fails', async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+      const previous = socket;
+      previous.end = vi.fn(async () => {
+        throw new Error('end failed');
+      });
+      socketRef.current = fakeSocket();
+
+      await service.reloadConnection();
+      await settle();
+
+      expect(previous.ws.close).toHaveBeenCalled();
+    });
+
+    it('leaves alone a socket created while a terminal close was marking the instance closed', async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+      let markedClosed!: () => void;
+      prismaRef.current.instance.update = vi.fn(() => new Promise((resolve) => (markedClosed = () => resolve({}))));
+      const instanceEvents = vi.spyOn(service.eventEmitter, 'emit');
+      const next = fakeSocket();
+
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } },
+      });
+      await vi.waitFor(() => expect(prismaRef.current.instance.update).toHaveBeenCalled());
+      socketRef.current = next;
+      await service.reloadConnection();
+      markedClosed();
+      await settle();
+
+      expect(next.end).not.toHaveBeenCalled();
+      expect(instanceEvents).not.toHaveBeenCalledWith('logout.instance', expect.anything(), expect.anything());
+    });
   });
 
   describe('message lookup for Baileys', () => {

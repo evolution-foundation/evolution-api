@@ -422,7 +422,10 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
+  private async connectionUpdate(
+    { qr, connection, lastDisconnect }: Partial<ConnectionState>,
+    client: WASocket = this.client,
+  ) {
     // Enhanced logging for connection updates
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
     this.logger.info({
@@ -597,6 +600,12 @@ export class BaileysStartupService extends ChannelStartupService {
             disconnectionObject: JSON.stringify(lastDisconnect),
           },
         });
+
+        // A connect or reloadConnection() may have replaced the socket while the instance was being marked closed:
+        // the new socket runs the instance now, and this close must neither log it out nor end it.
+        if (client !== this.client) {
+          return;
+        }
 
         if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
           this.chatwootService.eventWhatsapp(
@@ -924,13 +933,20 @@ export class BaileysStartupService extends ChannelStartupService {
    * out, wiping its session. Its connection updates, that close included, are ignored (see eventHandler).
    */
   private endReplacedClient(client: WASocket) {
-    const warn = (error: unknown) =>
+    // If end() fails, at least close the websocket, so the replaced socket does not stay logged in.
+    const fallBack = (error: unknown) => {
       this.logger.warn(`Could not end the replaced socket: ${(error as Error)?.message ?? String(error)}`);
+      try {
+        client.ws?.close();
+      } catch {
+        // already closed
+      }
+    };
 
     try {
-      Promise.resolve(client.end(new Error('Replaced by a new socket'))).catch(warn);
+      Promise.resolve(client.end(new Error('Replaced by a new socket'))).catch(fallBack);
     } catch (error) {
-      warn(error);
+      fallBack(error);
     }
   }
 
@@ -2277,7 +2293,7 @@ export class BaileysStartupService extends ChannelStartupService {
             // A socket replaced by createClient() still reports its own state, its close included. That is
             // not the state of this instance, which runs on the new socket now.
             if (events['connection.update'] && client === this.client) {
-              this.connectionUpdate(events['connection.update']);
+              this.connectionUpdate(events['connection.update'], client);
             }
 
             if (events['creds.update']) {
