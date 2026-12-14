@@ -243,13 +243,16 @@ describe('ChatwootService.receiveWebhook, an agent reply', () => {
     return { send: () => service.receiveWebhook({ ...instance }, body), waInstance };
   };
 
-  it('sends to the phone number from a Cloud API inbox when the identifier is a LID', async () => {
-    const { send, waInstance } = reply('WHATSAPP-BUSINESS', { identifier: lid, phone_number: `+${phone}` });
+  it.each(['WHATSAPP-BUSINESS', 'EVOHUB'])(
+    'sends to the phone number from a %s inbox when the identifier is a LID',
+    async (integration) => {
+      const { send, waInstance } = reply(integration, { identifier: lid, phone_number: `+${phone}` });
 
-    await send();
+      await send();
 
-    expect(waInstance.textMessage).toHaveBeenCalledWith(expect.objectContaining({ number: phone }), true);
-  });
+      expect(waInstance.textMessage).toHaveBeenCalledWith(expect.objectContaining({ number: phone }), true);
+    },
+  );
 
   it('keeps sending to the identifier on a Baileys instance, where the LID is valid', async () => {
     const { send, waInstance } = reply('WHATSAPP-BAILEYS', { identifier: lid, phone_number: `+${phone}` });

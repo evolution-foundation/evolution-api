@@ -1438,16 +1438,17 @@ export class ChatwootService {
 
   /**
    * Where an agent's reply goes: the contact's identifier, else its phone number. The exception is a LID on a Cloud
-   * API instance. A LID only exists on the WhatsApp Web (Baileys) connection that saw it, and when a QR instance and a
-   * Cloud API instance of the same number share the Chatwoot account, the QR one can store the LID as the contact's
-   * identifier. The Cloud API would then send to the LID's digits as if they were a phone number, and Meta answers
-   * 131026 (undeliverable).
+   * API instance (Meta's, or EvoHub's, which goes through it). A LID only exists on the WhatsApp Web (Baileys)
+   * connection that saw it, and when a QR instance and a Cloud API instance of the same number share the Chatwoot
+   * account, the QR one can store the LID as the contact's identifier. The Cloud API would then send to the LID's
+   * digits as if they were a phone number, and Meta answers 131026 (undeliverable).
    */
   private replyChatId(sender: { identifier?: string; phone_number?: string } | undefined, integration?: string) {
     const identifier = sender?.identifier || undefined;
     const phoneNumber = sender?.phone_number?.replace('+', '') || undefined;
+    const isCloudApi = integration === Integration.WHATSAPP_BUSINESS || integration === Integration.EVOHUB;
 
-    if (integration === Integration.WHATSAPP_BUSINESS && identifier?.endsWith('@lid') && phoneNumber) {
+    if (isCloudApi && identifier?.endsWith('@lid') && phoneNumber) {
       return phoneNumber;
     }
 
