@@ -209,3 +209,53 @@ describe('ChatwootService.eventWhatsapp', () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('ChatwootService.receiveWebhook, an agent reply', () => {
+  const phone = ['5511', '900000004'].join('');
+
+  // A reply typed in Chatwoot to a contact whose identifier is a LID: a QR instance of the same number, sharing the
+  // Chatwoot account, may have written it.
+  const reply = (integration: string, sender: Record<string, string>) => {
+    const { service } = buildService();
+    const waInstance = {
+      instanceId: instance.instanceId,
+      integration,
+      textMessage: vi.fn(async () => ({ key: { id: 'SENT-1' }, messageTimestamp: 1700000000 })),
+    };
+    service.waMonitor.waInstances[instance.instanceName] = waInstance;
+    vi.spyOn(service, 'getQuotedMessage').mockResolvedValue(undefined);
+    vi.spyOn(service, 'updateChatwootMessageId').mockResolvedValue(undefined);
+
+    const body = {
+      event: 'message_created',
+      message_type: 'outgoing',
+      id: 501,
+      content: 'Hello',
+      inbox: { id: 7 },
+      conversation: {
+        id: 1,
+        meta: { sender },
+        messages: [{ id: 501, source_id: null, sender: { available_name: 'Agent' } }],
+        contact_inbox: { source_id: 'contact-inbox' },
+      },
+    };
+
+    return { send: () => service.receiveWebhook({ ...instance }, body), waInstance };
+  };
+
+  it('sends to the phone number from a Cloud API inbox when the identifier is a LID', async () => {
+    const { send, waInstance } = reply('WHATSAPP-BUSINESS', { identifier: lid, phone_number: `+${phone}` });
+
+    await send();
+
+    expect(waInstance.textMessage).toHaveBeenCalledWith(expect.objectContaining({ number: phone }), true);
+  });
+
+  it('keeps sending to the identifier on a Baileys instance, where the LID is valid', async () => {
+    const { send, waInstance } = reply('WHATSAPP-BAILEYS', { identifier: lid, phone_number: `+${phone}` });
+
+    await send();
+
+    expect(waInstance.textMessage).toHaveBeenCalledWith(expect.objectContaining({ number: lid }), true);
+  });
+});
