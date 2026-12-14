@@ -96,9 +96,16 @@ export class BusinessStartupService extends ChannelStartupService {
       return this.stateConnection;
     }
 
-    const changed = (working ? 'open' : 'close') !== this.stateConnection?.state;
-    // The first conclusive check since the service started is saved even without a change in memory: the row can hold
-    // the state of a check made before a restart, while memory starts as open.
+    // Memory starts as open, while the row can hold the state of a check made before a restart: the first conclusive
+    // check since the service started compares with the row, and is saved even when nothing changed.
+    const before = this.numberStatusSaved
+      ? this.stateConnection?.state
+      : ((
+          await this.prismaRepository.instance
+            .findUnique({ where: { id: this.instanceId }, select: { connectionStatus: true } })
+            .catch(() => null)
+        )?.connectionStatus ?? this.stateConnection?.state);
+    const changed = (working ? 'open' : 'close') !== before;
     if (!changed && this.numberStatusSaved) {
       return this.stateConnection;
     }

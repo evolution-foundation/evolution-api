@@ -41,6 +41,12 @@ describe('checkMetaNumber', () => {
     vi.spyOn(axios, 'get').mockRejectedValueOnce(new Error('timeout of 15000ms exceeded'));
     expect((await checkMetaNumber(options)).kind).toBe('unknown');
   });
+
+  it('concludes nothing from an answer without a status', async () => {
+    answer(200, { id: '123456789012345' });
+
+    expect((await checkMetaNumber(options)).kind).toBe('unknown');
+  });
 });
 
 describe('isNumberWorking', () => {
