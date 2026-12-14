@@ -327,7 +327,11 @@ export type Webhook = {
 };
 export type Pusher = { ENABLED: boolean; GLOBAL?: GlobalPusher; EVENTS: EventsPusher };
 export type ConfigSessionPhone = { CLIENT: string; NAME: string };
-export type Baileys = { VERSION?: string };
+export type Baileys = {
+  VERSION?: string;
+  VERSION_NEGATIVE_TTL_SECONDS: number;
+  RECONNECT: { MAX_ATTEMPTS: number; CIRCUIT_MAX_DROPS: number; CIRCUIT_WINDOW_MS: number; STABLE_MS: number };
+};
 export type QrCode = { LIMIT: number; COLOR: string };
 export type EvolutionBot = { ENABLED: boolean };
 export type Typebot = { ENABLED: boolean; API_VERSION: string; SEND_MEDIA_BASE64: boolean };
@@ -384,6 +388,7 @@ export type Proxy = {
   PROTOCOL?: string;
   USERNAME?: string;
   PASSWORD?: string;
+  CONNECT_TIMEOUT_MS: number;
 };
 
 export type AudioConverter = {
@@ -409,6 +414,10 @@ export type Production = boolean;
 
 export interface Env {
   SERVER: HttpServer;
+  BOOT: {
+    CONNECT_CONCURRENCY: number;
+    CONNECT_JITTER_MS: number;
+  };
   CORS: Cors;
   SSL_CONF: SslConf;
   PROVIDER: ProviderSession;
@@ -452,6 +461,11 @@ export interface Env {
 
 export type Key = keyof Env;
 
+function nonNegativeInteger(value: string | undefined, fallback: number) {
+  const parsed = Number(value?.trim() || NaN);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
 export class ConfigService {
   constructor() {
     this.loadEnv();
@@ -477,6 +491,15 @@ export class ConfigService {
     // Only positive integers are accepted; 0 would disable the timeout and negatives break headersTimeout.
     const keepAliveTimeout = Number.parseInt(process.env?.SERVER_KEEPALIVE_TIMEOUT);
 
+    // Off by default: a deadline would start failing proxies that take longer to open a tunnel today.
+    const proxyConnectTimeout = Number(process.env.PROXY_CONNECT_TIMEOUT_MS?.trim() || '0');
+    const proxyConnectTimeoutMs =
+      Number.isInteger(proxyConnectTimeout) && proxyConnectTimeout >= 0 && proxyConnectTimeout <= 2_147_483_647
+        ? proxyConnectTimeout
+        : 0;
+
+    const versionNegativeTtl = Number(process.env.CONFIG_BAILEYS_VERSION_NEGATIVE_TTL_SECONDS);
+
     return {
       SERVER: {
         NAME: process.env?.SERVER_NAME || 'evolution',
@@ -486,6 +509,10 @@ export class ConfigService {
         DISABLE_DOCS: process.env?.SERVER_DISABLE_DOCS === 'true',
         DISABLE_MANAGER: process.env?.SERVER_DISABLE_MANAGER === 'true',
         KEEPALIVE_TIMEOUT: Number.isInteger(keepAliveTimeout) && keepAliveTimeout > 0 ? keepAliveTimeout : 95000,
+      },
+      BOOT: {
+        CONNECT_CONCURRENCY: Math.max(0, Number.parseInt(process.env.BOOT_CONNECT_CONCURRENCY, 10) || 0),
+        CONNECT_JITTER_MS: Math.max(0, Number.parseInt(process.env.BOOT_CONNECT_JITTER_MS, 10) || 0),
       },
       CORS: {
         ORIGIN: process.env.CORS_ORIGIN?.split(',') || ['*'],
@@ -840,6 +867,14 @@ export class ConfigService {
       },
       BAILEYS: {
         VERSION: process.env?.CONFIG_BAILEYS_VERSION,
+        VERSION_NEGATIVE_TTL_SECONDS:
+          Number.isSafeInteger(versionNegativeTtl) && versionNegativeTtl > 0 ? versionNegativeTtl : 0,
+        RECONNECT: {
+          MAX_ATTEMPTS: nonNegativeInteger(process.env.CONFIG_RECONNECT_MAX_ATTEMPTS, 0),
+          CIRCUIT_MAX_DROPS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_MAX_DROPS, 0),
+          CIRCUIT_WINDOW_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_WINDOW_MS, 1_800_000),
+          STABLE_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_STABLE_MS, 120_000),
+        },
       },
       QRCODE: {
         LIMIT: Number.parseInt(process.env.QRCODE_LIMIT) || 30,
@@ -932,6 +967,7 @@ export class ConfigService {
         PROTOCOL: process.env?.PROXY_PROTOCOL,
         USERNAME: process.env?.PROXY_USERNAME,
         PASSWORD: process.env?.PROXY_PASSWORD,
+        CONNECT_TIMEOUT_MS: proxyConnectTimeoutMs,
       },
       AUDIO_CONVERTER: {
         API_URL: process.env?.API_AUDIO_CONVERTER,
