@@ -45,7 +45,10 @@ export class MetaController extends ChannelController implements ChannelControll
 
         if (!numberId) {
           if (change?.field && change.field !== 'messages') {
-            this.logger.verbose(`WebhookService -> receiveWebhookMeta -> ${change.field} has no phone number, ignored`);
+            // The field comes from an unauthenticated request: quoted, so it cannot add lines to the log.
+            this.logger.verbose(
+              `WebhookService -> receiveWebhookMeta -> ${JSON.stringify(String(change.field))} has no phone number, ignored`,
+            );
             return {
               status: 'success',
             };
