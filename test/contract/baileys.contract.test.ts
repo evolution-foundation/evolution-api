@@ -387,6 +387,34 @@ describe('BaileysStartupService contract', () => {
       );
     });
 
+    it('stops reconnecting after the configured number of attempts and says so', async () => {
+      pair();
+      const { ReconnectCircuit } = await import('@api/integrations/channel/whatsapp/baileys-reconnect');
+      service.reconnectCircuit = new ReconnectCircuit({
+        MAX_ATTEMPTS: 2,
+        CIRCUIT_MAX_DROPS: 0,
+        CIRCUIT_WINDOW_MS: 1_800_000,
+        STABLE_MS: 120_000,
+      });
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(428);
+      vi.advanceTimersByTime(3_000);
+      await close(428);
+      vi.advanceTimersByTime(6_000);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+
+      await close(428);
+      vi.advanceTimersByTime(60_000);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'connection.update',
+          data: expect.objectContaining({ state: 'close', reconnectStopped: 'attemptLimit' }),
+        }),
+      );
+    });
+
     it('stays closed on 408 before pairing, when the QR codes ran out', async () => {
       const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
 
