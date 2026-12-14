@@ -422,6 +422,35 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
+  /**
+   * Switch the pairing in progress to a pairing code for `number`, on the socket that is already showing QR codes.
+   *
+   * WhatsApp links a device either way on the same connection (WhatsApp Web's "Link with phone number"), and
+   * connectionUpdate() asks for a code on every new QR code once `phoneNumber` is set; until that next QR code, the
+   * caller would only get the QR code and `pairingCode: null`. Only a socket that is not paired yet asks: requesting
+   * a code rewrites the identity in the credentials.
+   */
+  public async requestPairingCode(number: string): Promise<void> {
+    if (this.stateConnection?.state !== 'connecting' || this.instance.authState?.state?.creds?.account) {
+      return;
+    }
+
+    this.phoneNumber = number;
+    this.instance.qrcode.pairingCode = await this.client.requestPairingCode(number).catch((error) => {
+      this.logger.error({ message: 'Pairing code request refused', error: error?.message, data: error?.data });
+      return null;
+    });
+
+    this.sendDataWebhook(Events.QRCODE_UPDATED, {
+      qrcode: {
+        instance: this.instance.name,
+        pairingCode: this.instance.qrcode.pairingCode,
+        code: this.instance.qrcode.code,
+        base64: this.instance.qrcode.base64,
+      },
+    });
+  }
+
   private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
     // Enhanced logging for connection updates
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;

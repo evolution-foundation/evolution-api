@@ -326,6 +326,18 @@ export class InstanceController {
       }
 
       if (state == 'connecting') {
+        // A pairing code asked for while QR codes, or a code for another number, are shown: switch the pairing in
+        // progress to that code instead of answering with the QR code and pairingCode null. The same number again is
+        // a poll of the code already issued.
+        const digits = (value?: string | null) => String(value ?? '').replace(/\D/g, '');
+        if (
+          number &&
+          digits(number) !== digits(instance.phoneNumber) &&
+          typeof instance.requestPairingCode === 'function'
+        ) {
+          await instance.requestPairingCode(number);
+        }
+
         return instance.qrCode;
       }
 

@@ -348,6 +348,40 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('pairing code asked for while QR codes are shown', () => {
+    const number = ['5511', '999999999'].join('');
+
+    beforeEach(async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+      await socket.emitEvents({ 'connection.update': { connection: 'connecting' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('connecting'));
+      emitMock.mockClear();
+    });
+
+    it('requests the code on the open socket, keeps the QR code and reports both', async () => {
+      await service.requestPairingCode(number);
+
+      expect(socket.requestPairingCode).toHaveBeenCalledWith(number);
+      expect(service.phoneNumber).toBe(number);
+      expect(service.qrCode).toEqual(expect.objectContaining({ pairingCode: 'PAIR1234', code: 'QR-1' }));
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'qrcode.updated',
+          data: { qrcode: expect.objectContaining({ pairingCode: 'PAIR1234', code: 'QR-1' }) },
+        }),
+      );
+    });
+
+    it('does not request a code on a socket that is already paired', async () => {
+      service.instance.authState.state.creds.account = { details: 'paired' };
+
+      await service.requestPairingCode(number);
+
+      expect(socket.requestPairingCode).not.toHaveBeenCalled();
+    });
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {
