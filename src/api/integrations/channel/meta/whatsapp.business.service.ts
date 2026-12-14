@@ -1581,6 +1581,14 @@ export class BusinessStartupService extends ChannelStartupService {
       throw new BadRequestException('Button texts cannot be repeated', 'Button IDs cannot be repeated.');
     }
 
+    // Meta limits the cta_url display text to 20 characters.
+    const invalidUrlButton = data.buttons.find(
+      (btn) => btn.type === 'url' && (!btn.displayText || btn.displayText.length > 20),
+    );
+    if (invalidUrlButton) {
+      throw new BadRequestException('A url button needs a displayText of up to 20 characters');
+    }
+
     return await this.sendMessageWithTyping(
       data.number,
       {
