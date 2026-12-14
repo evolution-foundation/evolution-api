@@ -209,3 +209,39 @@ describe('ChatwootService.eventWhatsapp', () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('ChatwootService.markMessageAsFailed', () => {
+  function serviceWithDatabase(query = vi.fn(async () => ({ rowCount: 1 }))) {
+    const { service } = buildService();
+    service.pgClient = { query };
+    return { service, query };
+  }
+
+  it('sets the Chatwoot message to failed and keeps the WhatsApp error in its attributes', async () => {
+    const { service, query } = serviceWithDatabase();
+
+    await service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR', code: '479', keyId: 'OUT-1' });
+
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toMatch(/SET\s+status = 3/);
+    expect(params[1]).toBe(55);
+    expect(JSON.parse(params[0]).evolution_error).toEqual(
+      expect.objectContaining({ status: 'ERROR', code: '479', key_id: 'OUT-1' }),
+    );
+  });
+
+  it('does nothing for a message that never reached Chatwoot', async () => {
+    const { service, query } = serviceWithDatabase();
+
+    await service.markMessageAsFailed({ chatwootMessageId: null }, { status: 'ERROR' });
+
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('does nothing without a connection to the Chatwoot database', async () => {
+    const { service } = buildService();
+    service.pgClient = undefined;
+
+    await expect(service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR' })).resolves.toBeUndefined();
+  });
+});
