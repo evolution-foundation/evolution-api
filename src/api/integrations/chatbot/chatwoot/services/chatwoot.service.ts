@@ -42,6 +42,13 @@ interface ChatwootMessage {
   isRead?: boolean;
 }
 
+interface WhatsAppErrorStatus {
+  code?: string;
+  keyId?: string;
+  remoteJid?: string;
+  status?: string;
+}
+
 export class ChatwootService {
   private readonly logger = new Logger('ChatwootService');
 
@@ -120,6 +127,51 @@ export class ChatwootService {
 
   public getCache() {
     return this.cache;
+  }
+
+  public async markMessageAsFailed(message: MessageModel, error: WhatsAppErrorStatus) {
+    if (!message?.chatwootMessageId) {
+      return;
+    }
+
+    if (!this.pgClient?.query) {
+      this.logger.warn('Chatwoot database connection not available');
+      return;
+    }
+
+    const metadata = {
+      evolution_error: {
+        status: error.status,
+        code: error.code,
+        key_id: error.keyId,
+        remote_jid: error.remoteJid,
+        at: new Date().toISOString(),
+      },
+    };
+
+    let result: { rowCount: number };
+    try {
+      result = await this.pgClient.query(
+        `
+          UPDATE messages
+          SET
+            status = 3,
+            additional_attributes = COALESCE(additional_attributes, '{}'::jsonb) || $1::jsonb,
+            updated_at = NOW()
+          WHERE id = $2
+        `,
+        [JSON.stringify(metadata), message.chatwootMessageId],
+      );
+    } catch (dbError) {
+      this.logger.error(`Could not mark Chatwoot message ${message.chatwootMessageId} as failed: ${dbError}`);
+      return;
+    }
+
+    this.logger.warn(
+      `Marked Chatwoot message ${message.chatwootMessageId} as failed after WhatsApp ${error.status}${
+        error.code ? ` (${error.code})` : ''
+      }; rows affected: ${result.rowCount}`,
+    );
   }
 
   public async create(instance: InstanceDto, data: ChatwootDto) {
@@ -1003,6 +1055,7 @@ export class ChatwootService {
     messageBody?: any,
     sourceId?: string,
     quotedMsg?: MessageModel,
+    referral?: Record<string, string>,
   ) {
     const client = await this.clientCw(instance);
 
@@ -1032,8 +1085,16 @@ export class ChatwootService {
       messageData.source_id = sourceId;
     }
 
+    const contentAttributes: Record<string, unknown> = {
+      ...filteredReplyToIds,
+      ...this.outgoingEchoAttributes(messageType),
+    };
+
+    if (referral) {
+      contentAttributes.referral = referral;
+    }
+
     // Adiciona content_attributes apenas se houver dados válidos
-    const contentAttributes = { ...filteredReplyToIds, ...this.outgoingEchoAttributes(messageType) };
     if (Object.keys(contentAttributes).length > 0) {
       messageData.content_attributes = contentAttributes;
     }
@@ -1126,13 +1187,94 @@ export class ChatwootService {
       return null;
     }
 
-    const conversations = await this.listContactConversationsInInbox(client, contact.id, inbox.id);
+    const contactId = contact.id || (contact as any)?.payload?.contact?.id;
+    if (!contactId) {
+      this.logger.warn('contact id not found');
+      return null;
+    }
+
+    const conversations = await this.listContactConversationsInInbox(client, contactId, inbox.id);
 
     return (
       conversations?.payload?.find(
         (conversation) => conversation.inbox_id === inbox.id && conversation.status === 'open',
       ) || undefined
     );
+  }
+
+  /**
+   * Resolves the bot contact conversation used for QR/status commands.
+   * Reopens the latest inbox conversation when automations resolve it after init.
+   */
+  public async getOrOpenBotConversation(
+    instance: InstanceDto,
+    inbox: inbox,
+    contact: generic_id & contact,
+  ): Promise<conversation | null> {
+    const openConversation = await this.getOpenConversationByContact(instance, inbox, contact);
+    if (openConversation) {
+      return openConversation;
+    }
+
+    const client = await this.clientCw(instance);
+    if (!client) {
+      this.logger.warn('client not found');
+      return null;
+    }
+
+    const contactId = contact.id || (contact as any)?.payload?.contact?.id;
+    if (!contactId) {
+      this.logger.warn('contact id not found');
+      return null;
+    }
+
+    const conversations = (await client.contacts.listConversations({
+      accountId: this.provider.accountId,
+      id: contactId,
+    })) as any;
+
+    const inboxConversations = (conversations?.payload ?? [])
+      .filter((conversation: conversation) => conversation.inbox_id === inbox.id)
+      .sort((a: conversation, b: conversation) => b.id - a.id);
+
+    const latestConversation = inboxConversations[0];
+
+    if (latestConversation) {
+      if (latestConversation.status !== 'open') {
+        await client.conversations.toggleStatus({
+          accountId: this.provider.accountId,
+          conversationId: latestConversation.id,
+          data: {
+            status: 'open',
+          },
+        });
+        latestConversation.status = 'open';
+      }
+
+      this.logger.log(`Reopened bot conversation ID: ${latestConversation.id} for ${instance.instanceName}`);
+      return latestConversation;
+    }
+
+    const created = await client.conversations.create({
+      accountId: this.provider.accountId,
+      data: {
+        contact_id: contactId.toString(),
+        inbox_id: inbox.id.toString(),
+      },
+    });
+
+    if (!created) {
+      this.logger.warn('bot conversation could not be created');
+      return null;
+    }
+
+    this.logger.log(`Created bot conversation ID: ${created.id} for ${instance.instanceName}`);
+    return created;
+  }
+
+  private isBotInitCommand(command: string): boolean {
+    const normalized = command.trim().toLowerCase();
+    return /^(init|iniciar)(:|$)/.test(normalized);
   }
 
   public async createBotMessage(
@@ -1166,10 +1308,10 @@ export class ChatwootService {
       return null;
     }
 
-    const conversation = await this.getOpenConversationByContact(instance, filterInbox, contact);
+    const conversation = await this.getOrOpenBotConversation(instance, filterInbox, contact);
 
     if (!conversation) {
-      this.logger.warn('conversation not found');
+      this.logger.warn('bot conversation not found');
       return;
     }
 
@@ -1201,6 +1343,7 @@ export class ChatwootService {
     messageBody?: any,
     sourceId?: string,
     quotedMsg?: MessageModel,
+    referral?: Record<string, string>,
   ) {
     if (sourceId && this.isImportHistoryAvailable()) {
       const messageAlreadySaved = await chatwootImport.getExistingSourceIds([sourceId], conversationId);
@@ -1224,12 +1367,18 @@ export class ChatwootService {
     const sourceReplyId = quotedMsg?.chatwootMessageId || null;
 
     let contentAttributes: Record<string, unknown> = this.outgoingEchoAttributes(messageType);
+
     if (messageBody && instance) {
       const replyToIds = await this.getReplyToIds(messageBody, instance);
 
       // Filtra valores null/undefined antes de enviar
       const filteredReplyToIds = Object.fromEntries(Object.entries(replyToIds).filter(([, value]) => value != null));
-      contentAttributes = { ...filteredReplyToIds, ...contentAttributes };
+
+      contentAttributes = { ...contentAttributes, ...filteredReplyToIds };
+    }
+
+    if (referral) {
+      contentAttributes = { ...contentAttributes, referral };
     }
 
     if (Object.keys(contentAttributes).length > 0) {
@@ -1298,10 +1447,10 @@ export class ChatwootService {
       return null;
     }
 
-    const conversation = await this.getOpenConversationByContact(instance, filterInbox, contact);
+    const conversation = await this.getOrOpenBotConversation(instance, filterInbox, contact);
 
     if (!conversation) {
-      this.logger.warn('conversation not found');
+      this.logger.warn('bot conversation not found');
       return;
     }
 
@@ -1492,6 +1641,12 @@ export class ChatwootService {
 
       const senderName = body?.conversation?.messages[0]?.sender?.available_name || body?.sender?.name;
       const waInstance = this.waMonitor.waInstances[instance.instanceName];
+
+      if (!waInstance) {
+        this.logger.warn(`wa instance not found: ${instance.instanceName}`);
+        return { message: 'bot' };
+      }
+
       instance.instanceId = waInstance.instanceId;
 
       if (body.event === 'message_updated' && body.content_attributes?.deleted) {
@@ -1522,7 +1677,7 @@ export class ChatwootService {
       if (chatId === '123456' && body.message_type === 'outgoing') {
         const command = messageReceived.replace('/', '');
 
-        if (cwBotContact && (command.includes('init') || command.includes('iniciar'))) {
+        if (cwBotContact && this.isBotInitCommand(command)) {
           const state = waInstance?.connectionStatus?.state;
 
           if (state !== 'open') {
@@ -1904,19 +2059,53 @@ export class ChatwootService {
       body: string;
       thumbnailUrl: string;
       sourceUrl: string;
+      sourceId?: string;
+      sourceType?: string;
+      mediaType?: string;
+      mediaUrl?: string;
     }
 
+    const externalAdReply =
+      msg.extendedTextMessage?.contextInfo?.externalAdReply ||
+      msg.contextInfo?.externalAdReply ||
+      msg.message?.extendedTextMessage?.contextInfo?.externalAdReply ||
+      msg.message?.contextInfo?.externalAdReply;
+
     const adsMessage: AdsMessage | undefined = {
-      title: msg.extendedTextMessage?.contextInfo?.externalAdReply?.title || msg.contextInfo?.externalAdReply?.title,
-      body: msg.extendedTextMessage?.contextInfo?.externalAdReply?.body || msg.contextInfo?.externalAdReply?.body,
-      thumbnailUrl:
-        msg.extendedTextMessage?.contextInfo?.externalAdReply?.thumbnailUrl ||
-        msg.contextInfo?.externalAdReply?.thumbnailUrl,
-      sourceUrl:
-        msg.extendedTextMessage?.contextInfo?.externalAdReply?.sourceUrl || msg.contextInfo?.externalAdReply?.sourceUrl,
+      title: externalAdReply?.title,
+      body: externalAdReply?.body,
+      thumbnailUrl: externalAdReply?.thumbnailUrl,
+      sourceUrl: externalAdReply?.sourceUrl,
+      sourceId: externalAdReply?.sourceId,
+      sourceType: externalAdReply?.sourceType,
+      mediaType: externalAdReply?.mediaType,
+      mediaUrl: externalAdReply?.mediaUrl,
     };
 
     return adsMessage;
+  }
+
+  private buildReferralAttributes(adsMessage: {
+    title?: string;
+    body?: string;
+    thumbnailUrl?: string;
+    sourceUrl?: string;
+    sourceId?: string;
+    sourceType?: string;
+    mediaType?: string;
+    mediaUrl?: string;
+  }) {
+    const referral: Record<string, string> = {};
+
+    if (adsMessage.sourceId) referral.source_id = adsMessage.sourceId;
+    if (adsMessage.sourceType) referral.source_type = adsMessage.sourceType;
+    if (adsMessage.sourceUrl) referral.source_url = adsMessage.sourceUrl;
+    if (adsMessage.title) referral.headline = adsMessage.title;
+    if (adsMessage.body) referral.body = adsMessage.body;
+    if (adsMessage.mediaType) referral.media_type = adsMessage.mediaType;
+    if (adsMessage.thumbnailUrl) referral.image_url = adsMessage.thumbnailUrl;
+
+    return Object.keys(referral).length > 0 ? referral : undefined;
   }
 
   private getReactionMessage(msg: any) {
@@ -2509,32 +2698,6 @@ export class ChatwootService {
 
         const isAdsMessage = (adsMessage && adsMessage.title) || adsMessage.body || adsMessage.thumbnailUrl;
         if (isAdsMessage) {
-          const imgBuffer = await axios.get(adsMessage.thumbnailUrl, { responseType: 'arraybuffer' });
-
-          const extension = mimeTypes.extension(imgBuffer.headers['content-type'] as string);
-          const mimeType = extension && mimeTypes.lookup(extension);
-
-          if (!mimeType) {
-            this.logger.warn('mimetype of Ads message not found');
-            return;
-          }
-
-          const random = Math.random().toString(36).substring(7);
-          const nameFile = `${random}.${mimeTypes.extension(mimeType)}`;
-          const fileData = Buffer.from(imgBuffer.data, 'binary');
-
-          const img = await Jimp.read(fileData);
-          await img.cover({
-            w: 320,
-            h: 180,
-          });
-          const processedBuffer = await img.getBuffer(JimpMime.png);
-
-          const fileStream = new Readable();
-          fileStream._read = () => {}; // _read is required but you can noop it
-          fileStream.push(processedBuffer);
-          fileStream.push(null);
-
           const truncStr = (str: string, len: number) => {
             if (!str) return '';
 
@@ -2543,16 +2706,81 @@ export class ChatwootService {
 
           const title = truncStr(adsMessage.title, 40);
           const description = truncStr(adsMessage?.body, 75);
+          const referralAttributes = this.buildReferralAttributes(adsMessage);
+          const adCaption = `${bodyMessage}\n\n\n**${title}**\n${description}\n${adsMessage.sourceUrl}`;
+
+          const sendWithoutThumbnail = async () => {
+            const send = await this.createMessage(
+              instance,
+              getConversation,
+              adCaption,
+              messageType,
+              false,
+              [],
+              body,
+              'WAID:' + body.key.id,
+              quotedMsg,
+              referralAttributes,
+            );
+
+            if (!send) {
+              this.logger.warn('message not sent');
+              return;
+            }
+
+            return send;
+          };
+
+          let imgBuffer;
+          try {
+            imgBuffer = await axios.get(adsMessage.thumbnailUrl, { responseType: 'arraybuffer' });
+          } catch (error) {
+            this.logger.warn(`Failed to download ads thumbnail: ${error?.message || error}`);
+            return sendWithoutThumbnail();
+          }
+
+          const extension = mimeTypes.extension(imgBuffer.headers['content-type'] as string);
+          const mimeType = extension && mimeTypes.lookup(extension);
+
+          if (!mimeType) {
+            this.logger.warn('mimetype of Ads message not found');
+            return sendWithoutThumbnail();
+          }
+
+          const random = Math.random().toString(36).substring(7);
+          const nameFile = `${random}.${mimeTypes.extension(mimeType)}`;
+          const fileData = Buffer.from(imgBuffer.data, 'binary');
+
+          let processedBuffer: Buffer = fileData;
+          try {
+            const img = await Jimp.read(fileData);
+            await img.cover({
+              w: 320,
+              h: 180,
+            });
+            processedBuffer = await img.getBuffer(JimpMime.png);
+          } catch (error) {
+            this.logger.warn(
+              `Failed to process ads thumbnail with Jimp, sending raw image: ${error?.message || error}`,
+            );
+          }
+
+          const fileStream = new Readable();
+          fileStream._read = () => {}; // _read is required but you can noop it
+          fileStream.push(processedBuffer);
+          fileStream.push(null);
 
           const send = await this.sendData(
             getConversation,
             fileStream,
             nameFile,
             messageType,
-            `${bodyMessage}\n\n\n**${title}**\n${description}\n${adsMessage.sourceUrl}`,
+            adCaption,
             instance,
             body,
             'WAID:' + body.key.id,
+            quotedMsg,
+            referralAttributes,
           );
 
           if (!send) {
@@ -2797,14 +3025,6 @@ export class ChatwootService {
           fileStream.push(fileData);
           fileStream.push(null);
 
-          await this.createBotQr(
-            instance,
-            i18next.t('qrgeneratedsuccesfully'),
-            'incoming',
-            fileStream,
-            `${instance.instanceName}.png`,
-          );
-
           let msgQrCode = `⚡️${i18next.t('qrgeneratedsuccesfully')}\n\n${i18next.t('scanqr')}`;
 
           if (body?.qrcode?.pairingCode) {
@@ -2816,7 +3036,7 @@ export class ChatwootService {
               )}`;
           }
 
-          await this.createBotMessage(instance, msgQrCode, 'incoming');
+          await this.createBotQr(instance, msgQrCode, 'incoming', fileStream, `${instance.instanceName}.png`);
         }
       }
     } catch (error) {
