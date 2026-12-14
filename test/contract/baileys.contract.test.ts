@@ -12,9 +12,14 @@ const onWhatsappCache = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn() }));
 
 vi.mock('@utils/onWhatsappCache', async (importOriginal) => {
   const actual: any = await importOriginal();
+  return { ...actual, getOnWhatsappCache: onWhatsappCache.get, saveOnWhatsappCache: onWhatsappCache.save };
+});
+
+// Before every test, since `vi.restoreAllMocks()` in some of them drops the implementation of these mocks.
+beforeEach(async () => {
+  const actual: any = await vi.importActual('@utils/onWhatsappCache');
   onWhatsappCache.get.mockImplementation(actual.getOnWhatsappCache);
   onWhatsappCache.save.mockImplementation(actual.saveOnWhatsappCache);
-  return { ...actual, getOnWhatsappCache: onWhatsappCache.get, saveOnWhatsappCache: onWhatsappCache.save };
 });
 
 vi.mock('baileys', async (importOriginal) => {
