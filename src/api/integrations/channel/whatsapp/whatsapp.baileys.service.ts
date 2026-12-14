@@ -5000,7 +5000,9 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.labelAssociationSnapshotCollector = collector;
     try {
-      await this.instance.authState.state.keys.set({ 'app-state-sync-version': { regular: null } });
+      // The socket reads the version through its cached key store: a write to the raw auth state
+      // leaves the cached version in place and the resync stays incremental.
+      await this.client.authState.keys.set({ 'app-state-sync-version': { regular: null } });
       await this.client.resyncAppState(['regular'], true);
 
       await this.eventProcessingQueue.catch(() => undefined);
