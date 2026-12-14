@@ -64,6 +64,17 @@ describe('WAMonitoringService, the periodic check of the Cloud API numbers', () 
     expect(rounds).toHaveBeenCalledTimes(1);
   });
 
+  it('waits the longest a timer allows for an interval beyond it, instead of running every millisecond', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval'] });
+    const monitor = monitorWith(60 * 24 * 365);
+    const rounds = vi.spyOn(monitor, 'checkCloudApiNumbers').mockResolvedValue(undefined);
+
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(rounds).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_147_483_647);
+    expect(rounds).toHaveBeenCalledTimes(1);
+  });
+
   it('does not run when WA_BUSINESS_NUMBER_CHECK_MINUTES is 0', async () => {
     vi.useFakeTimers({ toFake: ['setInterval'] });
     const monitor = monitorWith(0);

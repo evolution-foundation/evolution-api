@@ -64,7 +64,9 @@ export class WAMonitoringService {
       return;
     }
 
-    setInterval(() => this.checkCloudApiNumbers(), minutes * 60_000).unref();
+    // Node runs a longer interval than its timers allow (about 24.8 days) every millisecond instead.
+    const every = Math.min(minutes * 60_000, 2_147_483_647);
+    setInterval(() => this.checkCloudApiNumbers(), every).unref();
   }
 
   /** One instance at a time, so a server with many numbers does not send Meta a burst of requests. */

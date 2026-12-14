@@ -98,6 +98,18 @@ describe('MetaController.receiveWebhook', () => {
     expect(unhandled).toEqual([]);
   });
 
+  it("goes on with the account's other numbers when a check fails", async () => {
+    const { controller, prisma, checkNumberStatus } = build();
+    const failing = vi.fn(async () => Promise.reject(new Error('database is down')));
+    (controller as any).waMonitor.waInstances.broken = { checkNumberStatus: failing };
+    prisma.instance.findMany = vi.fn(async () => [{ name: 'broken' }, { name: 'cloud' }]);
+
+    await controller.receiveWebhook(accountUpdate);
+    await vi.waitFor(() => expect(checkNumberStatus).toHaveBeenCalledTimes(1));
+
+    expect(failing).toHaveBeenCalledTimes(1);
+  });
+
   it('checks nothing after a webhook without a phone number that says nothing about the account', async () => {
     const { controller, prisma, checkNumberStatus } = build();
     prisma.instance.findMany = vi.fn(async () => [{ name: 'cloud' }]);

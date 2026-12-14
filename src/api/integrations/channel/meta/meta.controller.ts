@@ -33,20 +33,25 @@ export class MetaController extends ChannelController implements ChannelControll
       return;
     }
 
+    let instances: { name: string }[];
     try {
-      const instances = await this.prismaRepository.instance.findMany({
+      instances = await this.prismaRepository.instance.findMany({
         where: { businessId: String(businessId), integration: Integration.WHATSAPP_BUSINESS },
         select: { name: true },
       });
-
-      for (const { name } of instances) {
-        const instance = this.waMonitor.waInstances[name];
-        if (typeof instance?.checkNumberStatus === 'function') {
-          await instance.checkNumberStatus();
-        }
-      }
     } catch (error) {
-      this.logger.warn(`Could not check the numbers of account ${businessId} after ${field}: ${error}`);
+      this.logger.warn(`Could not find the numbers of account ${businessId} after ${field}: ${error}`);
+      return;
+    }
+
+    // One failed check does not stop the checks of the account's other numbers.
+    for (const { name } of instances) {
+      const instance = this.waMonitor.waInstances[name];
+      if (typeof instance?.checkNumberStatus === 'function') {
+        await instance
+          .checkNumberStatus()
+          .catch((error) => this.logger.warn(`Meta check of ${name} after ${field} failed: ${error}`));
+      }
     }
   }
 
