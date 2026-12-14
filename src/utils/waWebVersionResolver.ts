@@ -50,6 +50,7 @@ export function createWaWebVersionResolver({
   let lastGood: WAVersion | undefined;
   let negative: { retryAt: number; result: VersionResult } | undefined;
   let inFlight: Promise<VersionResult> | undefined;
+  let lastLogged: string | undefined;
 
   async function remember(cache: VersionCache, version: WAVersion) {
     lastGood = version;
@@ -142,7 +143,12 @@ export function createWaWebVersionResolver({
       result = await inFlight;
     }
 
-    logger.info(`Web version: ${result.version.join('.')} (source=${result.source})`);
+    // GET / resolves the version on every request; log only what changed.
+    const line = `Web version: ${result.version.join('.')} (source=${result.source})`;
+    if (line !== lastLogged) {
+      lastLogged = line;
+      logger.info(line);
+    }
     return result;
   };
 }

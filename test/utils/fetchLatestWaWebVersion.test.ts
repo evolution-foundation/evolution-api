@@ -44,7 +44,7 @@ function fixture() {
   };
 }
 
-test('concurrent callers share a request with no revision and each log the result', async () => {
+test('concurrent callers share a request with no revision and the result is logged once', async () => {
   const { options, logs } = fixture();
   let requests = 0;
   let fallbackRequests = 0;
@@ -64,7 +64,7 @@ test('concurrent callers share a request with no revision and each log the resul
   assert.equal(requests, 1);
   assert.equal(fallbackRequests, 1);
   assert.ok(results.every((result) => result.source === 'embedded'));
-  assert.deepEqual(logs, Array(100).fill('Web version: 2.1.1 (source=embedded)'));
+  assert.deepEqual(logs, ['Web version: 2.1.1 (source=embedded)']);
 });
 
 test('fresh results last one hour and a new resolver can recover the expired version', async () => {
@@ -254,4 +254,13 @@ test('the negative window covers both remote lookups with the shared cache disab
   advance(1);
   assert.equal((await resolve({})).source, 'embedded');
   assert.deepEqual(calls, ['primary', 'secondary', 'primary', 'secondary']);
+});
+
+test('repeated lookups log only when the version or its source changes', async () => {
+  const { options, logs } = fixture();
+  const resolve = createWaWebVersionResolver({ ...options, fetchSw: async () => '{"client_revision": 12345}' });
+
+  for (let i = 0; i < 5; i++) await resolve({});
+
+  assert.deepEqual(logs, ['Web version: 2.3000.12345 (source=sw)', 'Web version: 2.3000.12345 (source=cache)']);
 });
