@@ -19,7 +19,7 @@ import { PrismaRepository } from '@api/repository/repository.service';
 import { chatbotController } from '@api/server.module';
 import { CacheService } from '@api/services/cache.service';
 import { ChannelStartupService } from '@api/services/channel.service';
-import { Events, wa } from '@api/types/wa.types';
+import { Events, Integration, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
 import { createJid } from '@utils/createJid';
@@ -65,6 +65,7 @@ export class BusinessStartupService extends ChannelStartupService {
 
   // When the number's status was last asked to Meta: clients that poll connectionState hit Graph once a minute at most.
   private numberCheckedAt = 0;
+  private numberStatusSaved = false;
   private static readonly NUMBER_CHECK_INTERVAL_MS = 60_000;
 
   /**
@@ -77,6 +78,11 @@ export class BusinessStartupService extends ChannelStartupService {
    * time-out, rate limit) changes nothing.
    */
   public async checkNumberStatus(): Promise<wa.StateConnection> {
+    // Only a number on Meta's Cloud API. Channels built on this service (EvoHub) reach WhatsApp through their own route
+    // and token, which Graph would reject.
+    if (this.instance?.integration !== Integration.WHATSAPP_BUSINESS) {
+      return this.stateConnection;
+    }
     if (Date.now() - this.numberCheckedAt < BusinessStartupService.NUMBER_CHECK_INTERVAL_MS) {
       return this.stateConnection;
     }
@@ -85,20 +91,26 @@ export class BusinessStartupService extends ChannelStartupService {
     const { URL: url, VERSION: version } = this.configService.get<WaBusiness>('WA_BUSINESS');
     const check = await checkMetaNumber({ url, version, phoneNumberId: this.number, token: this.token });
     const working = isNumberWorking(check);
-    if (working === undefined || (working ? 'open' : 'close') === this.stateConnection?.state) {
+    if (working === undefined) {
+      return this.stateConnection;
+    }
+
+    const changed = (working ? 'open' : 'close') !== this.stateConnection?.state;
+    // The first conclusive check since the service started is saved even without a change in memory: the row can hold
+    // the state of a check made before a restart, while memory starts as open.
+    if (!changed && this.numberStatusSaved) {
       return this.stateConnection;
     }
 
     if (working) {
-      this.stateConnection = { state: 'open', statusReason: 200 };
       await this.prismaRepository.instance.update({
         where: { id: this.instanceId },
         data: { connectionStatus: 'open' },
       });
+      this.stateConnection = { state: 'open', statusReason: 200 };
     } else {
       const error = check.kind === 'status' ? null : (check.error as GraphError);
       const meta = { status: check.kind === 'status' ? check.status : check.kind.toUpperCase(), error };
-      this.stateConnection = { state: 'close', statusReason: error?.code };
       this.logger.warn(`Meta reports the number of ${this.instance.name} as not working: ${JSON.stringify(meta)}`);
       await this.prismaRepository.instance.update({
         where: { id: this.instanceId },
@@ -109,9 +121,13 @@ export class BusinessStartupService extends ChannelStartupService {
           disconnectionObject: JSON.stringify({ source: 'meta', ...meta }),
         },
       });
+      this.stateConnection = { state: 'close', statusReason: error?.code };
     }
+    this.numberStatusSaved = true;
 
-    this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+    if (changed) {
+      this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+    }
 
     return this.stateConnection;
   }

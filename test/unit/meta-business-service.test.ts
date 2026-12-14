@@ -119,7 +119,7 @@ describe('BusinessStartupService.checkNumberStatus', () => {
       get: (key: string) =>
         key === 'WA_BUSINESS' ? { URL: 'https://graph.facebook.com', VERSION: 'v20.0' } : { ENABLED: false },
     };
-    Object.assign(service.instance, { number: '123456789012345', token: 'EAA' });
+    Object.assign(service.instance, { number: '123456789012345', token: 'EAA', integration: 'WHATSAPP-BUSINESS' });
     service.stateConnection = { state: 'open' };
     service.prismaRepository.instance = { update: vi.fn(async () => ({})) };
     const get = vi.spyOn(axios, 'get');
@@ -177,6 +177,26 @@ describe('BusinessStartupService.checkNumberStatus', () => {
       where: { id: 'instance-id' },
       data: { connectionStatus: 'open' },
     });
+  });
+
+  it('does not ask Meta about an EvoHub instance, which reaches WhatsApp through the hub', async () => {
+    const { service, get } = withMeta([200, { status: 'DISCONNECTED' }]);
+    service.instance.integration = 'EVOHUB';
+
+    expect((await service.checkNumberStatus()).state).toBe('open');
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('saves the first conclusive check after a start, without a webhook when memory already agreed', async () => {
+    const { service } = withMeta([200, { status: 'CONNECTED' }]);
+
+    await service.checkNumberStatus();
+
+    expect(service.prismaRepository.instance.update).toHaveBeenCalledWith({
+      where: { id: 'instance-id' },
+      data: { connectionStatus: 'open' },
+    });
+    expect(service.sendDataWebhook).not.toHaveBeenCalled();
   });
 
   it('changes nothing when Meta does not answer', async () => {
