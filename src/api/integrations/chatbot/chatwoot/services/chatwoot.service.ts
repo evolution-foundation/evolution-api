@@ -48,9 +48,6 @@ export class ChatwootService {
   // Lock polling delay
   private readonly LOCK_POLLING_DELAY_MS = 300; // Delay between lock status checks
 
-  // How long createContact() waits after a 500 before looking up the contact another instance was creating.
-  private static readonly CONTACT_CREATE_RACE_WAIT_MS = 1_500;
-
   private provider: any;
 
   // Cache para deduplicação de orderMessage (evita mensagens duplicadas)
@@ -366,16 +363,13 @@ export class ChatwootService {
     } catch (error) {
       // When two instances of the same number (QR and Cloud API sharing the Chatwoot account) create the same contact
       // in the same second, Chatwoot answers the one that loses with a 422, or with a 500 when its unique index fires
-      // first. Either way the other one created the contact: look it up instead of dropping the message.
+      // first. Either way the other one created the contact: look it up instead of dropping the message. No wait is
+      // needed: PostgreSQL raises that unique violation only after the other insert has committed.
       const status = error.status ?? error.response?.status;
       if ((status === 422 || status === 500) && jid) {
         this.logger.warn(
           `Contact with identifier ${jid} creation failed (${status}). Checking if it already exists...`,
         );
-        if (status === 500) {
-          // The other create may still be committing.
-          await new Promise((resolve) => setTimeout(resolve, ChatwootService.CONTACT_CREATE_RACE_WAIT_MS));
-        }
         const existingContact = await this.findContactByIdentifier(instance, jid);
         if (existingContact) {
           const contactId = existingContact.id;

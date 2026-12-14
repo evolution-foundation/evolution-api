@@ -101,19 +101,27 @@ describe('ChatwootService.createContact', () => {
       throw Object.assign(new Error('create failed'), { status });
     });
     const existing = { id: 12, identifier: phoneJid };
-    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue(existing);
+    // Only the contact's own identifier finds it.
+    vi.spyOn(service, 'findContactByIdentifier').mockImplementation(async (_instance, identifier) =>
+      identifier === phoneJid ? existing : null,
+    );
     return { service, existing };
   };
 
-  it('finds the contact another instance just created when Chatwoot answers 500', async () => {
+  it('finds the contact another instance just created when Chatwoot answers 500, without waiting', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     try {
       const { service, existing } = raceWith(500);
 
       const creating = service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
-      await vi.runAllTimersAsync();
+      // No fake timer is advanced: the lookup must not wait for one.
+      const settled = await Promise.race([
+        creating,
+        new Promise((resolve) => setImmediate(() => resolve('still waiting'))),
+      ]);
 
-      expect(await creating).toEqual(existing);
+      expect(settled).toEqual(existing);
+      expect(service.findContactByIdentifier).toHaveBeenCalledWith(instance, phoneJid);
     } finally {
       vi.useRealTimers();
     }
@@ -125,6 +133,7 @@ describe('ChatwootService.createContact', () => {
     expect(await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid)).toEqual(
       existing,
     );
+    expect(service.findContactByIdentifier).toHaveBeenCalledWith(instance, phoneJid);
   });
 });
 
