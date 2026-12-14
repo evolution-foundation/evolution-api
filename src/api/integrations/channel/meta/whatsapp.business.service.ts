@@ -317,6 +317,28 @@ export class BusinessStartupService extends ChannelStartupService {
     return content;
   }
 
+  /** Meta's `referral` with the field names of Baileys' `externalAdReply`; `null` when the message is not from an ad. */
+  private externalAdReplyFrom(referral: any) {
+    if (!referral || typeof referral !== 'object') {
+      return null;
+    }
+
+    const ad = {
+      title: referral.headline ?? '',
+      body: referral.body ?? '',
+      thumbnailUrl: referral.thumbnail_url ?? referral.image_url ?? '',
+      mediaUrl: referral.video_url ?? referral.image_url ?? '',
+      mediaType: referral.media_type ?? '',
+      sourceUrl: referral.source_url ?? '',
+      sourceId: referral.source_id ?? '',
+      sourceType: referral.source_type ?? '',
+      ctwaClid: referral.ctwa_clid ?? '',
+      greetingMessageBody: referral.welcome_message?.text ?? '',
+    };
+
+    return ad.sourceUrl || ad.sourceId || ad.title || ad.body ? ad : null;
+  }
+
   private messageTextJson(received: any) {
     // Verificar que received y received.messages existen
     if (!received || !received.messages || received.messages.length === 0) {
@@ -764,6 +786,14 @@ export class BusinessStartupService extends ChannelStartupService {
             source: 'unknown',
             instanceId: this.instanceId,
           };
+        }
+
+        // A message from a click-to-WhatsApp ad carries Meta's `referral` (the ad, its media, the welcome message and
+        // the ctwa_clid). Keep it where the Baileys channel puts the same information, so Chatwoot's ad card, the
+        // Manager and webhook consumers read it the same way on both channels.
+        const externalAdReply = this.externalAdReplyFrom(message.referral);
+        if (externalAdReply && messageRaw) {
+          messageRaw.contextInfo = { ...(messageRaw.contextInfo ?? {}), externalAdReply };
         }
 
         if (this.localSettings.readMessages) {

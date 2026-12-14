@@ -110,3 +110,70 @@ describe('BusinessStartupService.audioWhatsapp', () => {
     expect(media.mimetype).toBe('audio/mpeg');
   });
 });
+
+describe('BusinessStartupService, a message from a click-to-WhatsApp ad', () => {
+  const referral = {
+    source_url: 'https://fb.me/ad',
+    source_id: '120000000000001',
+    source_type: 'ad',
+    headline: 'Free check-up',
+    body: 'Book this week',
+    media_type: 'image',
+    image_url: 'https://scontent.example/ad.jpg',
+    thumbnail_url: 'https://scontent.example/ad-thumb.jpg',
+    ctwa_clid: 'ARAkLkA8rmlFeiCktEJQ',
+    welcome_message: { text: 'Hi! How can we help?' },
+  };
+
+  const receive = async (message: Record<string, unknown>) => {
+    const service = fakeService();
+    service.prismaRepository.contact = {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+      updateMany: vi.fn(),
+    };
+    service.localSettings = {};
+    await service.messageHandle(
+      {
+        metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+        contacts: [{ profile: { name: 'Maria' }, wa_id: number }],
+        messages: [
+          { from: number, id: 'wamid.ad', timestamp: '1700000000', type: 'text', text: { body: 'hi' }, ...message },
+        ],
+      },
+      { SAVE_DATA: { NEW_MESSAGE: true } },
+      {},
+    );
+    return service.sendDataWebhook.mock.calls.find(([event]) => event === Events.MESSAGES_UPSERT)?.[1];
+  };
+
+  it('keeps the ad as contextInfo.externalAdReply, with the field names the Baileys channel uses', async () => {
+    const message = await receive({ referral });
+
+    expect(message.contextInfo.externalAdReply).toEqual({
+      title: 'Free check-up',
+      body: 'Book this week',
+      thumbnailUrl: 'https://scontent.example/ad-thumb.jpg',
+      mediaUrl: 'https://scontent.example/ad.jpg',
+      mediaType: 'image',
+      sourceUrl: 'https://fb.me/ad',
+      sourceId: '120000000000001',
+      sourceType: 'ad',
+      ctwaClid: 'ARAkLkA8rmlFeiCktEJQ',
+      greetingMessageBody: 'Hi! How can we help?',
+    });
+  });
+
+  it('keeps the quoted message next to the ad', async () => {
+    const message = await receive({ referral, context: { id: 'wamid.quoted' } });
+
+    expect(message.contextInfo).toEqual(expect.objectContaining({ stanzaId: 'wamid.quoted' }));
+    expect(message.contextInfo.externalAdReply.sourceId).toBe('120000000000001');
+  });
+
+  it('adds nothing to a message that does not come from an ad', async () => {
+    const message = await receive({});
+
+    expect(message.contextInfo?.externalAdReply).toBeUndefined();
+  });
+});
