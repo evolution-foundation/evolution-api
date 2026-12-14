@@ -208,6 +208,26 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  it('stores the open state again after the status was changed outside this socket', async () => {
+    await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'open' }) }),
+      ),
+    );
+
+    // Another path (logout cleanup, instance cleanup) wrote the status straight to the database.
+    prismaRef.current.instance.findUnique.mockResolvedValue({ connectionStatus: 'close' });
+    prismaRef.current.instance.update.mockClear();
+
+    await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ connectionStatus: 'open' }) }),
+      ),
+    );
+  });
+
   it('ignores connection updates from a socket that was already replaced', async () => {
     const replaced = socket;
     socket = fakeSocket();

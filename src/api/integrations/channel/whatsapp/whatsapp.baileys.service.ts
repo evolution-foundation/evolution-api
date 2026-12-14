@@ -309,7 +309,6 @@ export class BaileysStartupService extends ChannelStartupService {
   public stateConnection: wa.StateConnection = { state: 'close' };
 
   private connectionEventOrder = 0;
-  private persistedConnectionStatus?: InstanceConnectionStatus;
   private connectionStatusWrites: Promise<void> = Promise.resolve();
 
   public phoneNumber: string;
@@ -438,23 +437,17 @@ export class BaileysStartupService extends ChannelStartupService {
       if (eventOrder !== this.connectionEventOrder) return;
 
       const where = { id: this.instanceId };
-      this.persistedConnectionStatus ??= (
-        await this.prismaRepository.instance.findUnique({ where, select: { connectionStatus: true } })
-      )?.connectionStatus;
+      // Read every time: logout and instance cleanup also write the status straight to the database.
+      const persisted = (await this.prismaRepository.instance.findUnique({ where, select: { connectionStatus: true } }))
+        ?.connectionStatus;
 
-      const statusChanged = shouldPersistConnectionStatus(
-        this.persistedConnectionStatus,
-        next,
-        eventOrder,
-        this.connectionEventOrder,
-      );
+      const statusChanged = shouldPersistConnectionStatus(persisted, next, eventOrder, this.connectionEventOrder);
       if (!statusChanged && (!data || eventOrder !== this.connectionEventOrder)) return;
 
       await this.prismaRepository.instance.update({
         where,
         data: { ...data, ...(statusChanged ? { connectionStatus: next } : {}) },
       });
-      this.persistedConnectionStatus = next;
     });
 
     this.connectionStatusWrites = write.catch(() => undefined);
@@ -930,7 +923,6 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.client = makeWASocket(socketConfig);
     this.connectionEventOrder++;
-    this.persistedConnectionStatus = undefined;
 
     if (this.localSettings.wavoipToken && this.localSettings.wavoipToken.length > 0) {
       useVoiceCallsBaileys(this.localSettings.wavoipToken, this.client, this.connectionStatus.state as any, true);
