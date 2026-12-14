@@ -410,6 +410,10 @@ export type Production = boolean;
 
 export interface Env {
   SERVER: HttpServer;
+  BOOT: {
+    CONNECT_CONCURRENCY: number;
+    CONNECT_JITTER_MS: number;
+  };
   CORS: Cors;
   SSL_CONF: SslConf;
   PROVIDER: ProviderSession;
@@ -494,6 +498,10 @@ export class ConfigService {
         DISABLE_DOCS: process.env?.SERVER_DISABLE_DOCS === 'true',
         DISABLE_MANAGER: process.env?.SERVER_DISABLE_MANAGER === 'true',
         KEEPALIVE_TIMEOUT: Number.isInteger(keepAliveTimeout) && keepAliveTimeout > 0 ? keepAliveTimeout : 95000,
+      },
+      BOOT: {
+        CONNECT_CONCURRENCY: Math.max(0, Number.parseInt(process.env.BOOT_CONNECT_CONCURRENCY, 10) || 0),
+        CONNECT_JITTER_MS: Math.max(0, Number.parseInt(process.env.BOOT_CONNECT_JITTER_MS, 10) || 0),
       },
       CORS: {
         ORIGIN: process.env.CORS_ORIGIN?.split(',') || ['*'],
