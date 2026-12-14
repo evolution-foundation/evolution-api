@@ -62,3 +62,58 @@ describe('WAMonitoringService remove.instance', () => {
     expect(monitor.waInstances.gone).toBeUndefined();
   });
 });
+
+describe('WAMonitoringService.cleaningUp', () => {
+  // Called for every removed instance and on logout.instance: by then the stored credentials are gone.
+  const monitorWith = (redis: { ENABLED: boolean; SAVE_INSTANCES: boolean }) => {
+    const config: Record<string, unknown> = {
+      DATABASE: { SAVE_DATA: { INSTANCE: true } },
+      CACHE: { REDIS: redis },
+      PROVIDER: { ENABLED: false },
+    };
+    const prisma: any = {
+      instance: {
+        findFirst: vi.fn(async () => ({ id: 'instance-id', name: 'gone' })),
+        update: vi.fn(async () => ({ id: 'instance-id', name: 'gone' })),
+      },
+      session: { deleteMany: vi.fn(async () => ({ count: 1 })) },
+    };
+    const cache = { delete: vi.fn(async () => 1) };
+    const monitor = new WAMonitoringService(
+      new EventEmitter2(),
+      { get: (key: string) => config[key] } as any,
+      prisma,
+      {} as any,
+      cache as any,
+      {} as any,
+      {} as any,
+    );
+
+    return { monitor, cache };
+  };
+
+  it('deletes the Redis hash of the Baileys auth state when Redis is enabled without CACHE_REDIS_SAVE_INSTANCES', async () => {
+    const { monitor, cache } = monitorWith({ ENABLED: true, SAVE_INSTANCES: false });
+
+    await monitor.cleaningUp('gone');
+
+    expect(cache.delete).toHaveBeenCalledWith('instance-id');
+  });
+
+  it('still deletes the saved instance and its auth state with CACHE_REDIS_SAVE_INSTANCES', async () => {
+    const { monitor, cache } = monitorWith({ ENABLED: true, SAVE_INSTANCES: true });
+
+    await monitor.cleaningUp('gone');
+
+    expect(cache.delete).toHaveBeenCalledWith('gone');
+    expect(cache.delete).toHaveBeenCalledWith('instance-id');
+  });
+
+  it('does not touch Redis when it is disabled', async () => {
+    const { monitor, cache } = monitorWith({ ENABLED: false, SAVE_INSTANCES: false });
+
+    await monitor.cleaningUp('gone');
+
+    expect(cache.delete).not.toHaveBeenCalled();
+  });
+});
