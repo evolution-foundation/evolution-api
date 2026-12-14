@@ -4,10 +4,13 @@ import {
   SendButtonsDto,
   SendCarouselDto,
   SendContactDto,
+  SendEventResponseDto,
   SendListDto,
   SendLocationDto,
   SendMediaDto,
   SendPollDto,
+  SendPollVoteDto,
+  SendProductDto,
   SendPtvDto,
   SendReactionDto,
   SendStatusDto,
@@ -21,10 +24,13 @@ import {
   buttonsMessageSchema,
   carouselMessageSchema,
   contactMessageSchema,
+  eventResponseMessageSchema,
   listMessageSchema,
   locationMessageSchema,
   mediaMessageSchema,
   pollMessageSchema,
+  pollVoteMessageSchema,
+  productMessageSchema,
   ptvMessageSchema,
   reactionMessageSchema,
   statusMessageSchema,
@@ -154,12 +160,42 @@ export class MessageRouter extends RouterBroker {
 
         return res.status(HttpStatus.CREATED).json(response);
       })
+      .post(this.routerPath('sendPollVote'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<SendPollVoteDto>({
+          request: req,
+          schema: pollVoteMessageSchema,
+          ClassRef: SendPollVoteDto,
+          execute: (instance, data) => sendMessageController.sendPollVote(instance, data),
+        });
+
+        return res.status(HttpStatus.CREATED).json(response);
+      })
+      .post(this.routerPath('sendEventResponse'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<SendEventResponseDto>({
+          request: req,
+          schema: eventResponseMessageSchema,
+          ClassRef: SendEventResponseDto,
+          execute: (instance, data) => sendMessageController.sendEventResponse(instance, data),
+        });
+
+        return res.status(HttpStatus.CREATED).json(response);
+      })
       .post(this.routerPath('sendPoll'), ...guards, async (req, res) => {
         const response = await this.dataValidate<SendPollDto>({
           request: req,
           schema: pollMessageSchema,
           ClassRef: SendPollDto,
           execute: (instance, data) => sendMessageController.sendPoll(instance, data),
+        });
+
+        return res.status(HttpStatus.CREATED).json(response);
+      })
+      .post(this.routerPath('sendProduct'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<SendProductDto>({
+          request: req,
+          schema: productMessageSchema,
+          ClassRef: SendProductDto,
+          execute: (instance, data) => sendMessageController.sendProduct(instance, data),
         });
 
         return res.status(HttpStatus.CREATED).json(response);
