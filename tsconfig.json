@@ -33,7 +33,6 @@
   "exclude": ["node_modules", "./test", "./dist", "./prisma"],
   "include": [
     "src/**/*",
-    "src/**/*.json",
-    "tests/**/*.ts"
+    "src/**/*.json"
   ]
 }
