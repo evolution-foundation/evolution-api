@@ -270,6 +270,24 @@ describe('BaileysStartupService contract', () => {
 
       expect(service.isPairing()).toBe(false);
     });
+
+    it('drops a QR code that was being processed when the pairing was stopped', async () => {
+      service.phoneNumber = ['5511', '999999999'].join('');
+      emitMock.mockClear();
+
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-LATE' } });
+      await service.eventProcessingQueue;
+      // connectionUpdate() is now waiting before it requests the pairing code.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await service.stopPairing();
+      await new Promise((resolve) => setTimeout(resolve, 1_300));
+
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+      expect(emitMock).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'qrcode.updated' }));
+    });
   });
 
   describe('reconnection', () => {

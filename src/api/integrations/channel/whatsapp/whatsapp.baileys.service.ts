@@ -521,9 +521,17 @@ export class BaileysStartupService extends ChannelStartupService {
         this.instance.qrcode.pairingCode = null;
       }
 
+      // The pairing may have been stopped (stopPairing) while the code was requested: this QR code is stale.
+      if (this.endSession) {
+        return;
+      }
+
       qrcode.toDataURL(qr, optsQrcode, (error, base64) => {
         if (error) {
           this.logger.error('Qrcode generate failed:' + error.toString());
+          return;
+        }
+        if (this.endSession) {
           return;
         }
 
@@ -552,10 +560,12 @@ export class BaileysStartupService extends ChannelStartupService {
         ),
       );
 
-      await this.prismaRepository.instance.update({
-        where: { id: this.instanceId },
-        data: { connectionStatus: 'connecting' },
-      });
+      if (!this.endSession) {
+        await this.prismaRepository.instance.update({
+          where: { id: this.instanceId },
+          data: { connectionStatus: 'connecting' },
+        });
+      }
     }
 
     if (connection) {
