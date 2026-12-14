@@ -921,6 +921,15 @@ export class BaileysStartupService extends ChannelStartupService {
     this.endSession = false;
     this.isDeleting = false;
 
+    if (this.client) {
+      try {
+        this.client.ws?.close();
+        this.client.end(new Error('Recreating socket connection'));
+      } catch (error) {
+        this.logger.warn(`Error closing previous socket before recreating client: ${error}`);
+      }
+    }
+
     this.client = makeWASocket(socketConfig);
     this.connectionEventOrder++;
 
