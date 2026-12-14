@@ -233,6 +233,45 @@ describe('BaileysStartupService contract', () => {
     expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
   });
 
+  describe('stopping a pairing in progress', () => {
+    beforeEach(async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+      await socket.emitEvents({ 'connection.update': { connection: 'connecting' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('connecting'));
+    });
+
+    it('ends the socket, closes the instance and does not reconnect when that socket closes', async () => {
+      expect(service.isPairing()).toBe(true);
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await service.stopPairing();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await socket.emitEvents({ 'connection.update': { connection: 'close', lastDisconnect: { error: {} } } });
+        await service.eventProcessingQueue;
+        vi.advanceTimersByTime(60_000);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(socket.end).toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('close');
+      expect(service.qrCode).toEqual(expect.objectContaining({ count: 0, code: undefined }));
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+
+    it('is not a pairing once the device is paired', () => {
+      service.instance.authState.state.creds.account = { details: 'paired' };
+
+      expect(service.isPairing()).toBe(false);
+    });
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({

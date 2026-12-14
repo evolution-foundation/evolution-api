@@ -361,6 +361,15 @@ export class InstanceController {
       if (state === 'close') {
         throw new BadRequestException('The "' + instanceName + '" instance is not connected');
       }
+
+      // During a QR or pairing-code generation there is no session to restart: restarting would only start another
+      // generation. Stop it instead, so Connect starts a clean one.
+      if (typeof instance.isPairing === 'function' && instance.isPairing()) {
+        this.logger.info(`Stopping the pairing in progress of instance: ${instanceName}`);
+        await instance.stopPairing();
+        return { instance: { instanceName, status: 'close' } };
+      }
+
       this.logger.info(`Restarting instance: ${instanceName}`);
 
       if (typeof instance.restart === 'function') {

@@ -422,6 +422,41 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
+  /** A QR or pairing-code generation is in progress: the socket is connecting and no device is paired yet. */
+  public isPairing(): boolean {
+    return this.stateConnection?.state === 'connecting' && !this.instance.authState?.state?.creds?.account;
+  }
+
+  /**
+   * Stop the QR or pairing-code generation in progress and leave the instance closed, without reconnecting.
+   * Nothing else stops one short of a logout or of deleting the instance: a restart reconnects it. The stored
+   * credentials are not touched.
+   */
+  public async stopPairing(): Promise<void> {
+    this.endSession = true;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+
+    const client = this.client;
+    this.phoneNumber = undefined;
+    this.instance.qrcode = { count: 0 };
+    this.stateConnection = { state: 'close', statusReason: DisconnectReason.connectionClosed };
+
+    try {
+      client?.ws?.close();
+      client?.end(new Error('Pairing stopped'));
+    } catch {
+      // already closed
+    }
+
+    await this.prismaRepository.instance.update({
+      where: { id: this.instanceId },
+      data: { connectionStatus: 'close' },
+    });
+
+    this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+  }
+
   private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
     // Enhanced logging for connection updates
     const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
