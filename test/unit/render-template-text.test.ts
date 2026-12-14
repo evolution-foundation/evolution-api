@@ -55,6 +55,19 @@ describe('renderTemplateText', () => {
     expect(text).toBe('Hello Ana, total $10.00');
   });
 
+  it('fills the variables of the footer', () => {
+    const definition = {
+      components: [
+        { type: 'BODY', text: 'Your order is ready' },
+        { type: 'FOOTER', text: 'Order {{1}}' },
+      ],
+    };
+
+    const text = renderTemplateText(definition, [{ type: 'footer', parameters: [{ type: 'text', text: 'A-12' }] }]);
+
+    expect(text).toBe('Your order is ready\n\n_Order A-12_');
+  });
+
   it('keeps a placeholder that was not sent, and marks a media header', () => {
     const definition = {
       components: [

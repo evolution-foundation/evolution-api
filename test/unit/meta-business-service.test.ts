@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The channel services and server.module import each other; the module is not needed here.
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
@@ -139,5 +140,88 @@ describe('BusinessStartupService.templateMessage, the text stored for a sent tem
 
   it('falls back to the template name when Meta does not give its definition', async () => {
     expect(await send(undefined)).toEqual(expect.objectContaining({ conversation: '▶️appointment_reminder◀️' }));
+  });
+
+  it('reads the definition while the template is sent, not after the send', async () => {
+    const service = fakeService();
+    service.instance.businessId = 'waba-1';
+    let giveDefinition: (value: unknown) => void;
+    service.getTemplateDefinition = vi.fn(() => new Promise((resolve) => (giveDefinition = resolve)));
+    // Meta answers the send while the definition is being read: the read has to be under way already.
+    service.post = vi.fn(async () => {
+      giveDefinition(definition);
+      return { messages: [{ id: 'wamid.sent' }] };
+    });
+
+    await service.templateMessage({
+      number,
+      name: 'appointment_reminder',
+      language: 'en_US',
+      components: [{ type: 'body', parameters: [{ type: 'text', text: 'Maria' }] }],
+    });
+
+    expect(service.prismaRepository.message.create.mock.calls[0][0].data.message).toEqual(
+      expect.objectContaining({ conversation: 'Hi Maria, see you tomorrow.' }),
+    );
+  });
+});
+
+describe('BusinessStartupService.getTemplateDefinition', () => {
+  const definitions = (BusinessStartupService as any).templateDefinitions as Map<string, unknown>;
+  const template = (name: string, language: string) => ({ name, language, components: [{ type: 'BODY', text: name }] });
+
+  const serviceOf = (businessId: string) => {
+    const service = fakeService();
+    service.instance.businessId = businessId;
+    return service;
+  };
+
+  beforeEach(() => definitions.clear());
+  afterEach(() => vi.restoreAllMocks());
+
+  it('asks Meta once for sends of the same template that overlap', async () => {
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: { data: [template('reminder', 'en_US')] } });
+    const service = serviceOf('waba-1');
+
+    const [first, second] = await Promise.all([
+      service.getTemplateDefinition('reminder', 'en_US'),
+      service.getTemplateDefinition('reminder', 'en_US'),
+    ]);
+
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(first).toEqual(template('reminder', 'en_US'));
+    expect(second).toEqual(template('reminder', 'en_US'));
+  });
+
+  it('does not use the definition of another language', async () => {
+    vi.spyOn(axios, 'get').mockResolvedValue({ data: { data: [template('reminder', 'pt_BR')] } });
+
+    expect(await serviceOf('waba-1').getTemplateDefinition('reminder', 'en_US')).toBeUndefined();
+  });
+
+  it('asks again after a read that gave no definition', async () => {
+    const get = vi
+      .spyOn(axios, 'get')
+      .mockRejectedValueOnce(new Error('timeout of 5000ms exceeded'))
+      .mockResolvedValue({ data: { data: [template('reminder', 'en_US')] } });
+    const service = serviceOf('waba-1');
+
+    expect(await service.getTemplateDefinition('reminder', 'en_US')).toBeUndefined();
+    expect(await service.getTemplateDefinition('reminder', 'en_US')).toEqual(template('reminder', 'en_US'));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the definitions that expired when it reads a new one', async () => {
+    vi.spyOn(axios, 'get').mockImplementation(async (_url, config: any) => ({
+      data: { data: [template(config.params.name, 'en_US')] },
+    }));
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const service = serviceOf('waba-1');
+    await service.getTemplateDefinition('reminder', 'en_US');
+
+    now.mockReturnValue(1_000_000 + 16 * 60_000);
+    await service.getTemplateDefinition('confirmation', 'en_US');
+
+    expect([...definitions.keys()]).toEqual(['waba-1|confirmation|en_US']);
   });
 });

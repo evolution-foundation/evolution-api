@@ -55,7 +55,7 @@ export function renderTemplateText(definition: any, sentComponents: any[] | unde
     } else if (type === 'BODY' && part.text) {
       blocks.push(fill(part.text, sent('body')));
     } else if (type === 'FOOTER' && part.text) {
-      blocks.push(`_${String(part.text).trim()}_`);
+      blocks.push(`_${fill(part.text, sent('footer')).trim()}_`);
     } else if (type === 'BUTTONS' && Array.isArray(part.buttons)) {
       buttons = part.buttons
         .filter((button: any) => button?.text)

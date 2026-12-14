@@ -79,8 +79,9 @@ export class BusinessStartupService extends ChannelStartupService {
     return message.document || message.image || message.audio || message.video;
   }
 
-  // Template definitions read from Meta, kept 15 minutes: a batch of reminders asks once, not once per message.
-  private static readonly templateDefinitions = new Map<string, { until: number; definition: any }>();
+  // Template definitions read from Meta, kept 15 minutes: a batch of reminders asks once, not once per message, also
+  // when its sends overlap, because they share the read in flight.
+  private static readonly templateDefinitions = new Map<string, { until: number; definition: Promise<any> }>();
 
   /**
    * A template's definition (its components), to store the text of a template that was sent. Bounded to 5 s and never
@@ -92,12 +93,33 @@ export class BusinessStartupService extends ChannelStartupService {
       return undefined;
     }
 
+    const definitions = BusinessStartupService.templateDefinitions;
+    const now = Date.now();
     const cacheKey = `${businessId}|${name}|${language ?? ''}`;
-    const cached = BusinessStartupService.templateDefinitions.get(cacheKey);
-    if (cached && cached.until > Date.now()) {
+    const cached = definitions.get(cacheKey);
+    if (cached && cached.until > now) {
       return cached.definition;
     }
 
+    // Expired definitions go when a new one is read, so the map only holds those of the last 15 minutes.
+    for (const [key, entry] of definitions) {
+      if (entry.until <= now) definitions.delete(key);
+    }
+
+    const entry = { until: now + 15 * 60_000, definition: undefined as Promise<any> };
+    entry.definition = this.readTemplateDefinition(businessId, name, language).then((definition) => {
+      // Only a definition is kept: after a read that gave none, the next send asks again.
+      if (!definition && definitions.get(cacheKey) === entry) {
+        definitions.delete(cacheKey);
+      }
+      return definition;
+    });
+    definitions.set(cacheKey, entry);
+
+    return entry.definition;
+  }
+
+  private async readTemplateDefinition(businessId: string, name: string, language?: string): Promise<any | undefined> {
     try {
       const urlServer = this.configService.get<WaBusiness>('WA_BUSINESS').URL;
       const version = this.configService.get<WaBusiness>('WA_BUSINESS').VERSION;
@@ -106,12 +128,10 @@ export class BusinessStartupService extends ChannelStartupService {
         headers: { Authorization: `Bearer ${this.token}` },
         timeout: 5_000,
       });
-      const matches = (Array.isArray(data?.data) ? data.data : []).filter((template: any) => template?.name === name);
-      const definition = matches.find((template: any) => template.language === language) ?? matches[0];
-      if (definition) {
-        BusinessStartupService.templateDefinitions.set(cacheKey, { until: Date.now() + 15 * 60_000, definition });
-      }
-      return definition;
+      // Only the language that was sent: the text of another language is not what the recipient read.
+      return (Array.isArray(data?.data) ? data.data : []).find(
+        (template: any) => template?.name === name && template?.language === language,
+      );
     } catch (error) {
       this.logger.warn(`Could not read the definition of template ${name} from Meta: ${error?.message ?? error}`);
       return undefined;
@@ -1276,12 +1296,15 @@ export class BusinessStartupService extends ChannelStartupService {
             },
           };
           quoted ? (content.context = { message_id: quoted.id }) : content;
+          // What is stored, and copied to Chatwoot, is the text the recipient reads. Its definition is read while the
+          // template is sent: the send does not wait for it, and storing the message (a status webhook for a message
+          // not stored yet is dropped) waits as little as possible. The template's name remains the fallback when Meta
+          // does not give its definition.
+          const definition = this.getTemplateDefinition(content.template.name, content.template.language?.code);
           const templateSent = await this.post(content, 'messages');
-          // What is stored, and copied to Chatwoot, is the text the recipient reads, built after sending so the send
-          // is not delayed. The template's name remains the fallback when Meta does not give its definition.
-          const definition = await this.getTemplateDefinition(content.template.name, content.template.language?.code);
           message = {
-            conversation: renderTemplateText(definition, content.template.components) ?? `▶️${content.template.name}◀️`,
+            conversation:
+              renderTemplateText(await definition, content.template.components) ?? `▶️${content.template.name}◀️`,
           };
           return templateSent;
         }
