@@ -1,6 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { isLogoutStreamError, reconnectDelayMs } from '@api/integrations/channel/whatsapp/baileys-reconnect';
+import {
+  isLogoutStreamError,
+  ReconnectCircuit,
+  reconnectDelayMs,
+} from '@api/integrations/channel/whatsapp/baileys-reconnect';
+import { ConfigService } from '@config/env.config';
 
 describe('reconnectDelayMs', () => {
   it('reconnects a paired session after a dropped connection (408), which Baileys 7.2 also reports for stream errors without a code', () => {
@@ -54,5 +59,79 @@ describe('isLogoutStreamError', () => {
     expect(isLogoutStreamError({ attrs: { code: '515' } })).toBe(false);
     expect(isLogoutStreamError({ attrs: {}, content: [{ tag: 'conflict', attrs: { type: 'replaced' } }] })).toBe(false);
     expect(isLogoutStreamError({ attrs: {}, content: [{ tag: 'ack', attrs: {} }] })).toBe(false);
+  });
+});
+
+describe('ReconnectCircuit', () => {
+  const limits = { MAX_ATTEMPTS: 0, CIRCUIT_MAX_DROPS: 0, CIRCUIT_WINDOW_MS: 1_800_000, STABLE_MS: 120_000 };
+  const clock = () => {
+    let time = 0;
+    return { now: () => time, advance: (ms: number) => (time += ms) };
+  };
+
+  it('never stops reconnecting with the defaults', () => {
+    const circuit = new ReconnectCircuit(limits);
+    expect(Array.from({ length: 100 }, (_, i) => circuit.allow(i + 1)).every((decision) => decision === 'retry')).toBe(
+      true,
+    );
+  });
+
+  it('stops after the configured number of attempts since the last open', () => {
+    const circuit = new ReconnectCircuit({ ...limits, MAX_ATTEMPTS: 2 });
+    expect([1, 2, 3].map((attempt) => circuit.allow(attempt))).toEqual(['retry', 'retry', 'attemptLimit']);
+  });
+
+  it('opens after too many drops in the window and closes once they age out', () => {
+    const time = clock();
+    const circuit = new ReconnectCircuit({ ...limits, CIRCUIT_MAX_DROPS: 3, CIRCUIT_WINDOW_MS: 60_000 }, time.now);
+
+    expect([circuit.allow(1), circuit.allow(1), circuit.allow(1)]).toEqual(['retry', 'retry', 'circuitOpen']);
+    time.advance(60_000);
+    expect(circuit.allow(1)).toBe('retry');
+  });
+
+  it('forgets the drops after a connection that stayed open long enough', () => {
+    const time = clock();
+    const circuit = new ReconnectCircuit({ ...limits, CIRCUIT_MAX_DROPS: 2, STABLE_MS: 1_000 }, time.now);
+
+    expect(circuit.allow(1)).toBe('retry');
+    circuit.opened();
+    time.advance(999);
+    expect(circuit.allow(1)).toBe('circuitOpen');
+
+    const stable = new ReconnectCircuit({ ...limits, CIRCUIT_MAX_DROPS: 2, STABLE_MS: 1_000 }, time.now);
+    expect(stable.allow(1)).toBe('retry');
+    stable.opened();
+    time.advance(1_000);
+    expect(stable.allow(1)).toBe('retry');
+  });
+});
+
+describe('CONFIG_RECONNECT_* settings', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('keep reconnecting without limits unless configured', () => {
+    for (const name of ['MAX_ATTEMPTS', 'CIRCUIT_MAX_DROPS', 'CIRCUIT_WINDOW_MS', 'STABLE_MS']) {
+      vi.stubEnv(`CONFIG_RECONNECT_${name}`, '');
+    }
+    expect(new ConfigService().get('BAILEYS').RECONNECT).toEqual({
+      MAX_ATTEMPTS: 0,
+      CIRCUIT_MAX_DROPS: 0,
+      CIRCUIT_WINDOW_MS: 1_800_000,
+      STABLE_MS: 120_000,
+    });
+  });
+
+  it('read the configured limits and ignore invalid ones', () => {
+    vi.stubEnv('CONFIG_RECONNECT_MAX_ATTEMPTS', '20');
+    vi.stubEnv('CONFIG_RECONNECT_CIRCUIT_MAX_DROPS', '5');
+    vi.stubEnv('CONFIG_RECONNECT_CIRCUIT_WINDOW_MS', '-1');
+    vi.stubEnv('CONFIG_RECONNECT_STABLE_MS', 'abc');
+    expect(new ConfigService().get('BAILEYS').RECONNECT).toEqual({
+      MAX_ATTEMPTS: 20,
+      CIRCUIT_MAX_DROPS: 5,
+      CIRCUIT_WINDOW_MS: 1_800_000,
+      STABLE_MS: 120_000,
+    });
   });
 });
