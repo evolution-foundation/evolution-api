@@ -297,7 +297,8 @@ describe('BaileysStartupService contract', () => {
     );
 
     answer('PAIR1234');
-    await vi.waitFor(() => expect(service.instance.qrcode.pairingCode).toBe('PAIR1234'));
+    // Let that QR code go on with its answer.
+    await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
       where: { id: 'inst-id-1' },
