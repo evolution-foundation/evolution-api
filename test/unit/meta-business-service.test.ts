@@ -110,3 +110,39 @@ describe('BusinessStartupService.audioWhatsapp', () => {
     expect(media.mimetype).toBe('audio/mpeg');
   });
 });
+
+describe('BusinessStartupService, username of the sender', () => {
+  const incoming = (profile: Record<string, string>) => ({
+    metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+    contacts: [{ profile, wa_id: number }],
+    messages: [{ from: number, id: 'wamid.in', timestamp: '1700000000', type: 'text', text: { body: 'hi' } }],
+  });
+
+  const receive = async (profile: Record<string, string>) => {
+    const service = fakeService();
+    service.prismaRepository.contact = {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+      updateMany: vi.fn(),
+    };
+    service.localSettings = {};
+
+    await service.messageHandle(incoming(profile), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    const upsert = service.sendDataWebhook.mock.calls.find(([event]) => event === Events.MESSAGES_UPSERT);
+    return upsert?.[1];
+  };
+
+  it('carries the username Meta sends in the message key, as remoteJidUsername like the Baileys channel', async () => {
+    const message = await receive({ name: 'Maria', username: 'maria.s' });
+
+    expect(message.key).toEqual(expect.objectContaining({ remoteJid, remoteJidUsername: 'maria.s' }));
+  });
+
+  it('leaves remoteJidUsername out when the user has no username', async () => {
+    const message = await receive({ name: 'Maria' });
+
+    expect(message.key).toEqual(expect.objectContaining({ remoteJid }));
+    expect(message.key).not.toHaveProperty('remoteJidUsername');
+  });
+});
