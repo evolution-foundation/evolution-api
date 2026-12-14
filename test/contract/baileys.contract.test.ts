@@ -278,6 +278,33 @@ describe('BaileysStartupService contract', () => {
     expect(emit).toHaveBeenCalledWith('no.connection', 'contract-inst');
   });
 
+  it('keeps the instance closed when a QR code gets its pairing code after the QR codes ran out', async () => {
+    service.phoneNumber = '5511999999999';
+    let answer!: (code: string) => void;
+    socket.requestPairingCode = vi.fn(() => new Promise<string>((resolve) => (answer = resolve)));
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT - 1;
+
+    // The last QR code allowed: it waits 1 s and then for its pairing code.
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-WAITING' } });
+    await vi.waitFor(() => expect(socket.requestPairingCode).toHaveBeenCalled(), { timeout: 3000 });
+
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-LAST' } });
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      }),
+    );
+
+    answer('PAIR1234');
+    await vi.waitFor(() => expect(service.instance.qrcode.pairingCode).toBe('PAIR1234'));
+
+    expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+      where: { id: 'inst-id-1' },
+      data: { connectionStatus: 'close' },
+    });
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({

@@ -496,6 +496,12 @@ export class BaileysStartupService extends ChannelStartupService {
         this.instance.qrcode.pairingCode = null;
       }
 
+      // The QR codes may have run out while the pairing code was requested: the instance was marked closed, and this
+      // QR code must not mark it connecting again.
+      if (this.endSession) {
+        return;
+      }
+
       qrcode.toDataURL(qr, optsQrcode, (error, base64) => {
         if (error) {
           this.logger.error('Qrcode generate failed:' + error.toString());
