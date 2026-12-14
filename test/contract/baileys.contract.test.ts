@@ -78,6 +78,7 @@ describe('BaileysStartupService contract', () => {
   let service: any;
   let socket: any;
   const prismaRef: { current: any } = { current: null };
+  const queryRawRef: { current: any } = { current: null };
 
   beforeAll(async () => {
     process.env.DATABASE_SAVE_DATA_INSTANCE = 'true';
@@ -105,12 +106,14 @@ describe('BaileysStartupService contract', () => {
                 return null;
               }),
       });
+    queryRawRef.current = vi.fn(async () => []);
     const models = new Map<string, any>();
     const prisma: any = new Proxy(
       {},
       {
         get: (_t, model: string) => {
-          if (model === '$queryRaw' || model === '$executeRaw') return vi.fn(async () => []);
+          if (model === '$queryRaw') return queryRawRef.current;
+          if (model === '$executeRaw') return vi.fn(async () => []);
           if (!models.has(model)) {
             models.set(
               model,
@@ -121,6 +124,7 @@ describe('BaileysStartupService contract', () => {
                     ? {
                         create: vi.fn(async ({ data }: any) => ({ id: 'row-1', ...data })),
                         findMany: vi.fn(async () => []),
+                        update: vi.fn(async ({ data }: any) => data),
                       }
                     : {},
               ),
@@ -523,6 +527,31 @@ describe('BaileysStartupService contract', () => {
       expect(emitted('messages.update')[0].data).toEqual(
         expect.objectContaining({ keyId: 'G-1', remoteJid: group, participant: jid }),
       );
+    });
+
+    it('stores the error status of an outgoing message and marks it failed in Chatwoot', async () => {
+      const stored = { id: 'row-9', key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, chatwootMessageId: 55 };
+      queryRawRef.current.mockResolvedValue([stored]);
+      service.configService.get('CHATWOOT').ENABLED = true;
+      service.localChatwoot.enabled = true;
+      service.chatwootService.markMessageAsFailed = vi.fn(async () => undefined);
+
+      await socket.emitEvents({
+        'messages.update': [
+          { key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, update: { status: 0, messageStubParameters: ['479'] } },
+        ],
+      });
+      await settle();
+
+      expect(prismaRef.current.message.update).toHaveBeenCalledWith({
+        where: { id: 'row-9' },
+        data: { status: 'ERROR' },
+      });
+      expect(service.chatwootService.markMessageAsFailed).toHaveBeenCalledWith(
+        stored,
+        expect.objectContaining({ status: 'ERROR', code: '479', keyId: 'OUT-1', remoteJid: jid }),
+      );
+      expect(emitted('messages.update').map((call) => call.data.status)).toEqual(['ERROR']);
     });
 
     it('keeps the unread count of chats from the history sync', async () => {
