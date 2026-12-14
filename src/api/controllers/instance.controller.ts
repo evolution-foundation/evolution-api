@@ -445,9 +445,17 @@ export class InstanceController {
     const nameChanged = after.profileName !== before.profileName;
     const pictureChanged = pictureId(after.profilePicUrl) !== pictureId(before.profilePicUrl);
 
-    // A fresh URL of the same picture is saved as well: the stored one expires.
-    if (nameChanged || after.profilePicUrl !== before.profilePicUrl) {
-      await this.prismaRepository.instance.update({ where: { id: instance.id }, data: after });
+    // Only what changed is written, so a refresh cannot rewrite a field another write just updated. A fresh URL of the
+    // same picture is saved as well: the stored one expires.
+    const data: { profileName?: string; profilePicUrl?: string | null } = {};
+    if (nameChanged) {
+      data.profileName = after.profileName;
+    }
+    if (after.profilePicUrl !== before.profilePicUrl) {
+      data.profilePicUrl = after.profilePicUrl;
+    }
+    if (Object.keys(data).length > 0) {
+      await this.prismaRepository.instance.update({ where: { id: instance.id }, data });
     }
 
     return {

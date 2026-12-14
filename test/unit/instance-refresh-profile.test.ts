@@ -50,10 +50,7 @@ describe('InstanceController.refreshProfile', () => {
     const { instance } = await controller.refreshProfile({ instanceName: 'shop' });
 
     expect(instance).toMatchObject({ updated: true, nameChanged: true, pictureChanged: false });
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'instance-id' },
-      data: { profileName: 'New name', profilePicUrl: stored.profilePicUrl },
-    });
+    expect(update).toHaveBeenCalledWith({ where: { id: 'instance-id' }, data: { profileName: 'New name' } });
   });
 
   it('saves a fresh URL of the same picture without reporting a new picture', async () => {
@@ -64,10 +61,7 @@ describe('InstanceController.refreshProfile', () => {
     const { instance } = await controller.refreshProfile({ instanceName: 'shop' });
 
     expect(instance).toMatchObject({ updated: false, nameChanged: false, pictureChanged: false });
-    expect(update).toHaveBeenCalledWith({
-      where: { id: 'instance-id' },
-      data: { profileName: 'Old name', profilePicUrl: fresh },
-    });
+    expect(update).toHaveBeenCalledWith({ where: { id: 'instance-id' }, data: { profilePicUrl: fresh } });
   });
 
   it('reports a new picture when the file changes', async () => {
@@ -153,13 +147,17 @@ const certificate = (verifiedName: string) =>
 describe('BaileysStartupService.refreshProfile', () => {
   it('re-syncs the app state that holds the name before reading it', async () => {
     const service = baileysService({});
+    // The re-sync is what brings a name changed on the phone; the name is read after it.
+    service.client.resyncAppState.mockImplementation(async () => {
+      service.client.user.name = 'Name changed on the phone';
+    });
 
     const live = await service.refreshProfile();
 
     expect(service.client.resyncAppState).toHaveBeenCalledWith(['critical_block'], false);
     expect(live).toEqual({
       reachable: true,
-      profileName: 'Profile name',
+      profileName: 'Name changed on the phone',
       profilePicUrl: pictureUrl('111_222', 'first'),
     });
   });
@@ -182,14 +180,32 @@ describe('BaileysStartupService.refreshProfile', () => {
     });
   });
 
+  it('keeps the stored name when the business name could not be asked, so a business is not renamed to a person', async () => {
+    const timedOut = Object.assign(new Error('Timed Out'), { output: { statusCode: 408 } });
+    const service = baileysService({ query: vi.fn(async () => Promise.reject(timedOut)) });
+
+    expect((await service.refreshProfile()).profileName).toBeUndefined();
+  });
+
+  it('uses the profile name when WhatsApp answers that the account has no business name (404)', async () => {
+    const notFound = Object.assign(new Error('item-not-found'), { data: 404 });
+    const service = baileysService({ query: vi.fn(async () => Promise.reject(notFound)) });
+
+    expect((await service.refreshProfile()).profileName).toBe('Profile name');
+  });
+
   it('tells a removed picture (404) from one that could not be read', async () => {
     const notFound = Object.assign(new Error('item-not-found'), { data: 404 });
     const timedOut = Object.assign(new Error('Timed Out'), { output: { statusCode: 408 } });
 
+    const boomNotFound = Object.assign(new Error('Not Found'), { output: { statusCode: 404 } });
+
     const removed = baileysService({ profilePictureUrl: vi.fn(async () => Promise.reject(notFound)) });
+    const removedBoom = baileysService({ profilePictureUrl: vi.fn(async () => Promise.reject(boomNotFound)) });
     const unread = baileysService({ profilePictureUrl: vi.fn(async () => Promise.reject(timedOut)) });
 
     expect((await removed.refreshProfile()).profilePicUrl).toBeNull();
+    expect((await removedBoom.refreshProfile()).profilePicUrl).toBeNull();
     expect((await unread.refreshProfile()).profilePicUrl).toBeUndefined();
   });
 
@@ -198,6 +214,8 @@ describe('BaileysStartupService.refreshProfile', () => {
 
     expect(await service.refreshProfile()).toEqual({ reachable: false });
     expect(service.client.resyncAppState).not.toHaveBeenCalled();
+    expect(service.client.query).not.toHaveBeenCalled();
+    expect(service.client.profilePictureUrl).not.toHaveBeenCalled();
   });
 });
 

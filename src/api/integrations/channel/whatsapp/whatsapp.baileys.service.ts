@@ -425,13 +425,18 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     const verifiedName = await this.fetchVerifiedName(this.instance.wuid);
-    const profileName = verifiedName || (await this.getProfileName()) || undefined;
+    // `undefined`: the lookup failed. For a WhatsApp Business account, falling back to the profile name would save the
+    // personal name over the business name, so the stored name is kept.
+    const profileName =
+      verifiedName === undefined ? undefined : verifiedName || (await this.getProfileName()) || undefined;
     const profilePicUrl = await this.fetchOwnPictureUrl();
-    if (profilePicUrl !== undefined) {
-      this.instance.profilePictureUrl = profilePicUrl;
-    }
 
     return { reachable: true, profileName, profilePicUrl };
+  }
+
+  /** WhatsApp's "item-not-found": Baileys puts the code in `data` (`assertNodeErrorFree`), Boom in `output`. */
+  private isNotFound(error: any) {
+    return error?.data === 404 || error?.output?.statusCode === 404;
   }
 
   /**
@@ -442,7 +447,7 @@ export class BaileysStartupService extends ChannelStartupService {
     try {
       return (await this.client.profilePictureUrl(this.instance.wuid, 'image')) ?? null;
     } catch (error) {
-      if (error?.data === 404) {
+      if (this.isNotFound(error)) {
         return null;
       }
       this.logger.warn(`Could not read the picture of ${this.instance.name}: ${error?.message ?? error}`);
@@ -451,11 +456,11 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   /**
-   * The business name of a WhatsApp Business account, from its verified name certificate; `null` if it has none. It is
-   * the certificate Baileys decodes from an incoming message (`verifiedBizName`), asked for with the same `w:biz` query
-   * Baileys uses for the business profile.
+   * The business name of a WhatsApp Business account, from its verified name certificate: `null` when the account has
+   * none, `undefined` when it could not be asked. It is the certificate Baileys decodes from an incoming message
+   * (`verifiedBizName`), asked for with the same `w:biz` query Baileys uses for the business profile.
    */
-  private async fetchVerifiedName(jid: string): Promise<string | null> {
+  private async fetchVerifiedName(jid: string): Promise<string | null | undefined> {
     try {
       const result = await this.client.query({
         tag: 'iq',
@@ -472,8 +477,11 @@ export class BaileysStartupService extends ChannelStartupService {
       const certificate = proto.VerifiedNameCertificate.decode(node.content);
       return proto.VerifiedNameCertificate.Details.decode(certificate.details).verifiedName || null;
     } catch (error) {
+      if (this.isNotFound(error)) {
+        return null;
+      }
       this.logger.warn(`Could not fetch the verified name of ${jid}: ${error?.message ?? error}`);
-      return null;
+      return undefined;
     }
   }
 
