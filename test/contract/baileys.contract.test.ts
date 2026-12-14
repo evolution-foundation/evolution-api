@@ -348,6 +348,34 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('checking numbers', () => {
+    const phone = ['5511', '977776666'].join('');
+    const phoneJid = `${phone}@s.whatsapp.net`;
+
+    it('gives the LID of each number that exists, asked to WhatsApp', async () => {
+      socket.onWhatsApp = vi.fn(async () => [{ jid: phoneJid, exists: true }]);
+      socket.signalRepository.lidMapping.getLIDsForPNs = vi.fn(async () => [
+        { pn: phoneJid, lid: '12345678901234@lid' },
+      ]);
+
+      const [checked] = await service.whatsappNumber({ numbers: [phone] });
+
+      expect(socket.signalRepository.lidMapping.getLIDsForPNs).toHaveBeenCalledWith([phoneJid]);
+      expect(checked).toEqual(expect.objectContaining({ jid: phoneJid, exists: true, lid: '12345678901234@lid' }));
+    });
+
+    it('still answers when WhatsApp does not give the LID', async () => {
+      socket.onWhatsApp = vi.fn(async () => [{ jid: phoneJid, exists: true }]);
+      socket.signalRepository.lidMapping.getLIDsForPNs = vi.fn(async () => {
+        throw new Error('usync failed');
+      });
+
+      const [checked] = await service.whatsappNumber({ numbers: [phone] });
+
+      expect(checked).toEqual(expect.objectContaining({ jid: phoneJid, exists: true }));
+    });
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {
