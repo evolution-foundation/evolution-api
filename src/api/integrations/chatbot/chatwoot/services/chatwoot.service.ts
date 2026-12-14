@@ -65,9 +65,8 @@ export class ChatwootService {
     FAILED: 'failed',
   };
 
-  // How long updateMessageStatus() waits for a sent message to be linked to its Chatwoot copy, and copySentMessage()
-  // for the channel to store the message it links.
-  private static readonly STATUS_LINK_WAIT_MS = 3_000;
+  // The waits between the tries of retryUntilFound(): about 20 s in all.
+  private static readonly LINK_RETRY_WAITS_MS = [3_000, 6_000, 12_000];
 
   private provider: any;
 
@@ -1967,7 +1966,7 @@ export class ChatwootService {
    * updateMessageStatus() cannot find the copy, and the delivery status of the message never reaches Chatwoot.
    *
    * Callers do not wait for it, so a slow Chatwoot does not hold the send. The channel stores the message while the
-   * copy is being created, so a message not stored yet is looked up once more after a short wait.
+   * copy is being created, so the link is tried again, a few times, while the message is not stored yet.
    */
   public async copySentMessage(instance: InstanceDto, message: any) {
     try {
@@ -1982,11 +1981,7 @@ export class ChatwootService {
         conversationId: copy.conversation_id,
       };
 
-      const linked = await this.updateChatwootMessageId(message, ids, instance);
-      if (!linked) {
-        await new Promise((resolve) => setTimeout(resolve, ChatwootService.STATUS_LINK_WAIT_MS));
-        await this.updateChatwootMessageId(message, ids, instance);
-      }
+      await this.retryUntilFound(() => this.updateChatwootMessageId(message, ids, instance));
 
       return copy;
     } catch (error) {
@@ -2013,31 +2008,51 @@ export class ChatwootService {
     }
 
     try {
-      // A message sent from Chatwoot is linked to its Chatwoot id once it has been sent, and the first status can
-      // arrive before that: look again once after a short wait.
-      let message = await this.getMessageByKeyId(instance, keyId);
-      if (!message?.chatwootMessageId) {
-        await new Promise((resolve) => setTimeout(resolve, ChatwootService.STATUS_LINK_WAIT_MS));
-        message = await this.getMessageByKeyId(instance, keyId);
-      }
-      if (!message?.chatwootMessageId || !message?.chatwootConversationId) {
-        return;
-      }
-
-      const client = await this.clientCw(instance);
-      if (!client) {
-        return;
-      }
-      const { accountId } = this.provider;
-
-      await chatwootRequest(this.getClientCwConfig(), {
-        method: 'PATCH',
-        url: `/api/v1/accounts/${accountId}/conversations/${message.chatwootConversationId}/messages/${message.chatwootMessageId}`,
-        body: { status, ...(status === 'failed' && error ? { external_error: String(error).slice(0, 250) } : {}) },
+      // A sent message is linked to its Chatwoot copy once the copy exists, and the first status can arrive before
+      // that: look again, a few times, before giving up.
+      const message = await this.retryUntilFound(async () => {
+        const stored = await this.getMessageByKeyId(instance, keyId);
+        return stored?.chatwootMessageId && stored?.chatwootConversationId ? stored : null;
       });
+      if (!message) {
+        return;
+      }
+
+      // This instance's own account and token. `this.provider` is shared by every instance, and another instance's
+      // call can replace it while this one waits.
+      const provider = await this.getProvider(instance);
+      if (!provider) {
+        return;
+      }
+
+      await chatwootRequest(
+        { basePath: provider.url, with_credentials: true, credentials: 'include', token: provider.token },
+        {
+          method: 'PATCH',
+          url: `/api/v1/accounts/${provider.accountId}/conversations/${message.chatwootConversationId}/messages/${message.chatwootMessageId}`,
+          body: { status, ...(status === 'failed' && error ? { external_error: String(error).slice(0, 250) } : {}) },
+        },
+      );
     } catch (e) {
       this.logger.warn(`Could not pass the ${status} status of ${keyId} to Chatwoot: ${e}`);
     }
+  }
+
+  /**
+   * Try `find` until it returns something, waiting LINK_RETRY_WAITS_MS between tries. A sent message is linked to its
+   * Chatwoot copy only once the copy exists, and the channel can still be storing the message (an audio can wait for
+   * its transcription): what needs the link waits for it instead of giving up at the first miss.
+   */
+  private async retryUntilFound<T>(find: () => Promise<T>): Promise<T> {
+    let found = await find();
+    for (const wait of ChatwootService.LINK_RETRY_WAITS_MS) {
+      if (found) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      found = await find();
+    }
+    return found;
   }
 
   private async getMessageByKeyId(instance: InstanceDto, keyId: string): Promise<MessageModel> {
