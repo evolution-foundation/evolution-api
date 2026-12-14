@@ -311,6 +311,9 @@ export class ChatwootService {
     avatar_url?: string,
     jid?: string,
   ) {
+    // This service is shared by every instance, and another instance's call can replace this.provider while the
+    // requests below are awaited: keep this instance's inbox name for the label.
+    let nameInbox: string;
     try {
       const client = await this.clientCw(instance);
 
@@ -318,6 +321,8 @@ export class ChatwootService {
         this.logger.warn('client not found');
         return null;
       }
+
+      nameInbox = this.provider.nameInbox;
 
       let data: any = {};
       if (!isGroup) {
@@ -357,7 +362,7 @@ export class ChatwootService {
 
       const contactId = findContact?.id;
 
-      await this.addLabelToContact(this.provider.nameInbox, contactId);
+      await this.addLabelToContact(nameInbox, contactId);
 
       return contact;
     } catch (error) {
@@ -373,7 +378,7 @@ export class ChatwootService {
         const existingContact = await this.findContactByIdentifier(instance, jid);
         if (existingContact) {
           const contactId = existingContact.id;
-          await this.addLabelToContact(this.provider.nameInbox, contactId);
+          await this.addLabelToContact(nameInbox, contactId);
           return existingContact;
         }
       }

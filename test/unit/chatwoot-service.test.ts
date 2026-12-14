@@ -135,6 +135,34 @@ describe('ChatwootService.createContact', () => {
     );
     expect(service.findContactByIdentifier).toHaveBeenCalledWith(instance, phoneJid);
   });
+
+  // The service is shared by every instance: another instance's Chatwoot call can replace the provider while a
+  // lookup is awaited, as the other instance of the same number does in that race.
+  const otherInstanceProvider = { ...provider, nameInbox: 'evolution-cloud-api' };
+
+  it('labels the contact found after a 500 with its own inbox when another instance changes the provider', async () => {
+    const { service, existing } = raceWith(500);
+    service.findContactByIdentifier.mockImplementation(async (_instance, identifier) => {
+      service.provider = otherInstanceProvider;
+      return identifier === phoneJid ? existing : null;
+    });
+
+    await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
+
+    expect(service.addLabelToContact).toHaveBeenCalledWith(provider.nameInbox, existing.id);
+  });
+
+  it('labels the contact it created with its own inbox when another instance changes the provider', async () => {
+    const { service } = buildService();
+    vi.spyOn(service, 'findContact').mockImplementation(async () => {
+      service.provider = otherInstanceProvider;
+      return { id: 9 };
+    });
+
+    await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
+
+    expect(service.addLabelToContact).toHaveBeenCalledWith(provider.nameInbox, 9);
+  });
 });
 
 describe('ChatwootService.createConversation', () => {
