@@ -509,7 +509,7 @@ describe('BaileysStartupService contract', () => {
       expect(emitMock).toHaveBeenCalledWith(
         expect.objectContaining({
           event: 'qrcode.updated',
-          data: { qrcode: expect.objectContaining({ pairingCode: 'PAIR1234', code: 'QR-1' }) },
+          data: { qrcode: expect.objectContaining({ pairingCode: 'PAIR1234', code: 'QR-1', count: 1 }) },
         }),
       );
     });

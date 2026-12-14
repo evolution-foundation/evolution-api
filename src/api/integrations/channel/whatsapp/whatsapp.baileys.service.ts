@@ -476,6 +476,7 @@ export class BaileysStartupService extends ChannelStartupService {
       pairingCode,
       code: this.instance.qrcode.code,
       base64: this.instance.qrcode.base64,
+      count: this.instance.qrcode.count,
     };
 
     this.sendDataWebhook(Events.QRCODE_UPDATED, { qrcode });
