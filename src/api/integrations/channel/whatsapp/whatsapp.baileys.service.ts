@@ -4275,7 +4275,8 @@ export class BaileysStartupService extends ChannelStartupService {
       if (!user.exists) return false;
       // Verifica se estava no cache usando jidOptions
       const cached = cachedNumbers?.find((cached) => cached.jidOptions.includes(user.jid.replace('+', '')));
-      return !cached;
+      // A number already in the cache is saved again only to add the LID that WhatsApp just gave for it.
+      return !cached || (user.lid?.endsWith('@lid') && !cached.jidOptions.includes(user.lid));
     });
 
     if (numbersToCache.length > 0) {
@@ -4300,8 +4301,9 @@ export class BaileysStartupService extends ChannelStartupService {
    * matched to it. A failure leaves the list as it is.
    */
   private async withLidOfEachPhone(list: OnWhatsAppDto[]): Promise<OnWhatsAppDto[]> {
+    // A cached number can carry only the marker 'lid' (it wrote from a LID): just an actual LID spares the question.
     const phones = list
-      .filter((user) => user.exists && user.jid?.endsWith('@s.whatsapp.net') && !user.lid)
+      .filter((user) => user.exists && user.jid?.endsWith('@s.whatsapp.net') && !user.lid?.endsWith('@lid'))
       .map((user) => user.jid);
     if (phones.length === 0) {
       return list;

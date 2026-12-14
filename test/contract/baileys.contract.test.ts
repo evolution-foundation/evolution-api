@@ -6,6 +6,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 const socketRef = vi.hoisted(() => ({ current: null as any, config: null as any }));
 const emitMock = vi.hoisted(() => vi.fn(async () => undefined));
 const downloadMock = vi.hoisted(() => vi.fn(async () => Buffer.from('media-bytes')));
+// The on-WhatsApp cache keeps its real behaviour (off in tests) unless a test gives it rows or watches its saves.
+const onWhatsappCache = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn() }));
+
+vi.mock('@utils/onWhatsappCache', async (importOriginal) => {
+  const actual: any = await importOriginal();
+  onWhatsappCache.get.mockImplementation(actual.getOnWhatsappCache);
+  onWhatsappCache.save.mockImplementation(actual.saveOnWhatsappCache);
+  return { ...actual, getOnWhatsappCache: onWhatsappCache.get, saveOnWhatsappCache: onWhatsappCache.save };
+});
 
 vi.mock('baileys', async (importOriginal) => {
   const actual: any = await importOriginal();
@@ -373,6 +382,54 @@ describe('BaileysStartupService contract', () => {
       const [checked] = await service.whatsappNumber({ numbers: [phone] });
 
       expect(checked).toEqual(expect.objectContaining({ jid: phoneJid, exists: true }));
+    });
+
+    describe('a number already in the cache', () => {
+      const lid = '12345678901234@lid';
+      const cachedAs = (jidOptions: string[], marker: string | null) =>
+        onWhatsappCache.get.mockResolvedValueOnce([{ remoteJid: phoneJid, number: phone, jidOptions, lid: marker }]);
+
+      beforeEach(() => {
+        onWhatsappCache.save.mockClear();
+        socket.signalRepository.lidMapping.getLIDsForPNs = vi.fn(async () => [{ pn: phoneJid, lid }]);
+      });
+
+      it('gives its LID when the cache only marks it with "lid"', async () => {
+        cachedAs([phoneJid], 'lid');
+
+        const [checked] = await service.whatsappNumber({ numbers: [phone] });
+
+        expect(checked).toEqual(expect.objectContaining({ jid: phoneJid, exists: true, lid }));
+      });
+
+      it('saves the LID that the cache did not have', async () => {
+        cachedAs([phoneJid], null);
+
+        await service.whatsappNumber({ numbers: [phone] });
+
+        expect(onWhatsappCache.save).toHaveBeenCalledWith([
+          expect.objectContaining({ remoteJid: phoneJid, remoteJidAlt: lid }),
+        ]);
+      });
+
+      it('is not saved again when the cache has its LID already', async () => {
+        cachedAs([phoneJid, lid], null);
+
+        await service.whatsappNumber({ numbers: [phone] });
+
+        expect(onWhatsappCache.save).not.toHaveBeenCalled();
+      });
+
+      it('is not saved again when WhatsApp does not give its LID', async () => {
+        cachedAs([phoneJid], null);
+        socket.signalRepository.lidMapping.getLIDsForPNs = vi.fn(async () => {
+          throw new Error('usync failed');
+        });
+
+        await service.whatsappNumber({ numbers: [phone] });
+
+        expect(onWhatsappCache.save).not.toHaveBeenCalled();
+      });
     });
   });
 
