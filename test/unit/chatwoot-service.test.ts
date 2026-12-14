@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
 
@@ -207,6 +208,178 @@ describe('ChatwootService.eventWhatsapp', () => {
     });
 
     expect(createMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatwootService.markMessageAsFailed', () => {
+  function serviceWithDatabase(query = vi.fn(async () => ({ rowCount: 1 }))) {
+    const { service } = buildService();
+    service.pgClient = { query };
+    return { service, query };
+  }
+
+  it('sets the Chatwoot message to failed and keeps the WhatsApp error in its attributes', async () => {
+    const { service, query } = serviceWithDatabase();
+
+    await service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR', code: '479', keyId: 'OUT-1' });
+
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toMatch(/SET\s+status = 3/);
+    expect(params[1]).toBe(55);
+    expect(JSON.parse(params[0]).evolution_error).toEqual(
+      expect.objectContaining({ status: 'ERROR', code: '479', key_id: 'OUT-1' }),
+    );
+  });
+
+  it('does nothing for a message that never reached Chatwoot', async () => {
+    const { service, query } = serviceWithDatabase();
+
+    await service.markMessageAsFailed({ chatwootMessageId: null }, { status: 'ERROR' });
+
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  // It runs inside the messages.update loop: a throw would drop the rest of the batch.
+  it('does not throw when the Chatwoot database refuses the update', async () => {
+    const { service } = serviceWithDatabase(vi.fn(async () => Promise.reject(new Error('connection refused'))));
+
+    await expect(service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR' })).resolves.toBeUndefined();
+  });
+
+  it('does nothing without a connection to the Chatwoot database', async () => {
+    const { service } = buildService();
+    service.pgClient = undefined;
+
+    await expect(service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR' })).resolves.toBeUndefined();
+  });
+});
+
+describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () => {
+  const externalAdReply = {
+    title: 'Promo de verão',
+    body: 'Desconto na primeira compra',
+    thumbnailUrl: 'https://cdn.example.com/ad.jpg',
+    sourceUrl: 'https://fb.me/ad',
+    sourceId: '120200000000000',
+    sourceType: 'ad',
+  };
+  const adMessage = {
+    key: { id: 'AD-1', remoteJid: phoneJid, fromMe: false },
+    pushName: 'Maria',
+    message: { extendedTextMessage: { text: 'Quero saber mais', contextInfo: { externalAdReply } } },
+    contextInfo: { externalAdReply },
+    messageType: 'extendedTextMessage',
+  };
+  const referral = {
+    source_id: externalAdReply.sourceId,
+    source_type: 'ad',
+    source_url: externalAdReply.sourceUrl,
+    headline: externalAdReply.title,
+    body: externalAdReply.body,
+    image_url: externalAdReply.thumbnailUrl,
+  };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function adService() {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+    const sendData = vi.spyOn(service, 'sendData').mockResolvedValue({ id: 2 });
+    return { service, createMessage, sendData };
+  }
+
+  it('still delivers the message, with the ad referral, when the thumbnail cannot be downloaded', async () => {
+    const { service, createMessage } = adService();
+    vi.spyOn(axios, 'get').mockRejectedValue(new Error('403 Forbidden'));
+
+    await service.eventWhatsapp('messages.upsert', instance, adMessage);
+
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    const args = createMessage.mock.calls[0];
+    expect(args[2]).toContain('Quero saber mais');
+    expect(args[2]).toContain(externalAdReply.sourceUrl);
+    expect(args[9]).toEqual(referral);
+  });
+
+  it('sends the thumbnail as it came, with the ad referral, when it cannot be resized', async () => {
+    const { service, sendData } = adService();
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      data: Buffer.from('not an image'),
+      headers: { 'content-type': 'image/jpeg' },
+    });
+
+    await service.eventWhatsapp('messages.upsert', instance, adMessage);
+
+    expect(sendData).toHaveBeenCalledTimes(1);
+    const args = sendData.mock.calls[0];
+    expect(args[2]).toMatch(/\.jpe?g$/);
+    expect(args[9]).toEqual(referral);
+  });
+});
+
+describe('ChatwootService bot contact', () => {
+  const number = ['5511', '900000001'].join('');
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function botService(state = 'close') {
+    const { service, client, waInstance } = buildService();
+    Object.assign(waInstance, { instanceId: 'instance-id', connectionStatus: { state }, connectToWhatsapp: vi.fn() });
+    vi.spyOn(service, 'createBotMessage').mockResolvedValue({ id: 1 });
+    return { service, client, waInstance };
+  }
+
+  const botMessage = (content: string) => ({
+    event: 'message_created',
+    message_type: 'outgoing',
+    content,
+    conversation: { meta: { sender: { identifier: '123456' } }, messages: [] },
+    inbox: { name: 'evolution' },
+  });
+
+  it.each([
+    ['/init', undefined],
+    ['/iniciar', undefined],
+    [`/init:${number}`, number],
+    [`/iniciar:${number}`, number],
+  ])('connects the instance on %s', async (content, pairingNumber) => {
+    const { service, waInstance } = botService();
+
+    await service.receiveWebhook(instance, botMessage(content));
+
+    expect(waInstance.connectToWhatsapp).toHaveBeenCalledWith(pairingNumber);
+  });
+
+  it('does not connect on a message that only contains "init" inside a word', async () => {
+    const { service, waInstance } = botService();
+
+    await service.receiveWebhook(instance, botMessage('Conexão definitiva amanhã'));
+
+    expect(waInstance.connectToWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it('reopens the latest resolved bot conversation of the inbox to post the QR code', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContact').mockResolvedValue({ id: 9, identifier: '123456' });
+    vi.spyOn(service, 'getOpenConversationByContact').mockResolvedValue(null);
+    client.contacts.listConversations.mockResolvedValue({
+      payload: [
+        { id: 3, inbox_id: 7, status: 'resolved' },
+        { id: 5, inbox_id: 7, status: 'resolved' },
+        { id: 8, inbox_id: 2, status: 'open' },
+      ],
+    });
+    Object.assign(client.conversations, { toggleStatus: vi.fn(async () => ({})) });
+    Object.assign(client, { messages: { create: vi.fn(async () => ({ id: 77 })) } });
+
+    await service.createBotMessage(instance, 'QR code', 'incoming');
+
+    expect((client.conversations as any).toggleStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 5, data: { status: 'open' } }),
+    );
+    expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
   });
 });
 

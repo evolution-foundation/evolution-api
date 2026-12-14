@@ -68,6 +68,28 @@ describe('BusinessStartupService.messageHandle, status batches', () => {
   });
 });
 
+describe('BusinessStartupService.messageHandle, invalid and failed statuses', () => {
+  it('skips a status without a status value and keeps going', async () => {
+    const service = fakeService({ 'wamid.a': storedMessage('wamid.a'), 'wamid.b': storedMessage('wamid.b') });
+    const broken = { id: 'wamid.a', recipient_id: number };
+
+    await service.messageHandle({ statuses: [broken, status('wamid.b')] }, {}, {});
+
+    expect(updatedIds(service)).toEqual(['wamid.b']);
+  });
+
+  it('sends the Meta errors of a failed status in the webhook, without storing them', async () => {
+    const service = fakeService({ 'wamid.a': storedMessage('wamid.a') });
+    const errors = [{ code: 131026, title: 'Message undeliverable' }];
+
+    await service.messageHandle({ statuses: [status('wamid.a', { status: 'failed', errors })] }, {}, {});
+
+    const [, event] = service.sendDataWebhook.mock.calls.find(([e]) => e === Events.MESSAGES_UPDATE);
+    expect(event).toEqual(expect.objectContaining({ keyId: 'wamid.a', status: 'FAILED', errors }));
+    expect(service.prismaRepository.messageUpdate.create.mock.calls[0][0].data).not.toHaveProperty('errors');
+  });
+});
+
 describe('BusinessStartupService.audioWhatsapp', () => {
   it('sends audio from a URL without a file extension, as Chatwoot attachments are served', async () => {
     const service = fakeService();

@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events';
 import http from 'http';
+import { inspect } from 'util';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Fake WhatsApp socket shared with the mocked `makeWASocket` below.
@@ -78,6 +79,7 @@ describe('BaileysStartupService contract', () => {
   let service: any;
   let socket: any;
   const prismaRef: { current: any } = { current: null };
+  const queryRawRef: { current: any } = { current: null };
 
   beforeAll(async () => {
     process.env.DATABASE_SAVE_DATA_INSTANCE = 'true';
@@ -105,12 +107,14 @@ describe('BaileysStartupService contract', () => {
                 return null;
               }),
       });
+    queryRawRef.current = vi.fn(async () => []);
     const models = new Map<string, any>();
     const prisma: any = new Proxy(
       {},
       {
         get: (_t, model: string) => {
-          if (model === '$queryRaw' || model === '$executeRaw') return vi.fn(async () => []);
+          if (model === '$queryRaw') return queryRawRef.current;
+          if (model === '$executeRaw') return vi.fn(async () => []);
           if (!models.has(model)) {
             models.set(
               model,
@@ -121,6 +125,7 @@ describe('BaileysStartupService contract', () => {
                     ? {
                         create: vi.fn(async ({ data }: any) => ({ id: 'row-1', ...data })),
                         findMany: vi.fn(async () => []),
+                        update: vi.fn(async ({ data }: any) => data),
                       }
                     : {},
               ),
@@ -525,6 +530,31 @@ describe('BaileysStartupService contract', () => {
       );
     });
 
+    it('stores the error status of an outgoing message and marks it failed in Chatwoot', async () => {
+      const stored = { id: 'row-9', key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, chatwootMessageId: 55 };
+      queryRawRef.current.mockResolvedValue([stored]);
+      service.configService.get('CHATWOOT').ENABLED = true;
+      service.localChatwoot.enabled = true;
+      service.chatwootService.markMessageAsFailed = vi.fn(async () => undefined);
+
+      await socket.emitEvents({
+        'messages.update': [
+          { key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, update: { status: 0, messageStubParameters: ['479'] } },
+        ],
+      });
+      await settle();
+
+      expect(prismaRef.current.message.update).toHaveBeenCalledWith({
+        where: { id: 'row-9' },
+        data: { status: 'ERROR' },
+      });
+      expect(service.chatwootService.markMessageAsFailed).toHaveBeenCalledWith(
+        stored,
+        expect.objectContaining({ status: 'ERROR', code: '479', keyId: 'OUT-1', remoteJid: jid }),
+      );
+      expect(emitted('messages.update').map((call) => call.data.status)).toEqual(['ERROR']);
+    });
+
     it('keeps the unread count of chats from the history sync', async () => {
       await socket.emitEvents({
         'messaging-history.set': { chats: [{ id: jid, unreadCount: 3 }], contacts: [], messages: [], isLatest: true },
@@ -676,6 +706,47 @@ describe('BaileysStartupService contract', () => {
       expect.anything(),
     );
     expect(result).toEqual(expect.objectContaining({ key: expect.objectContaining({ id: 'SENT1' }) }));
+  });
+
+  describe('logs', () => {
+    const secret = 'texto-secreto-123';
+    const contact = ['5511', '900000077'].join('');
+    const logged = () => {
+      const spy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      return () => spy.mock.calls.map((args) => args.map((arg) => inspect(arg, { depth: 10 })).join(' ')).join('\n');
+    };
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('do not print the text or the sender of a received message', async () => {
+      const output = logged();
+      await socket.emitEvents({
+        'messages.upsert': {
+          type: 'notify',
+          messages: [
+            {
+              key: { id: 'LOG-1', remoteJid: `${contact}@s.whatsapp.net`, fromMe: false },
+              pushName: 'Maria',
+              message: { conversation: secret },
+              messageTimestamp: 1700000000,
+            },
+          ],
+        },
+      });
+      await service.eventProcessingQueue;
+
+      expect(output()).not.toContain(secret);
+      expect(output()).not.toContain(contact);
+    });
+
+    it('do not print the text or the recipient of a sent message', async () => {
+      const output = logged();
+
+      await service.textMessage({ number: contact, text: secret });
+
+      expect(output()).not.toContain(secret);
+      expect(output()).not.toContain(contact);
+    });
   });
 });
 
