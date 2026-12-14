@@ -207,7 +207,14 @@ export class BusinessStartupService extends ChannelStartupService {
     }
 
     // A user who adopted a username may come without `from`: Meta identifies them by their business-scoped user ID.
-    return message?.from ?? message?.from_user_id ?? received?.contacts?.[0]?.user_id ?? message?.to;
+    // A phone number still wins, the contact's `wa_id` included, which is also what the contact is stored under.
+    return (
+      message?.from ??
+      received?.contacts?.[0]?.wa_id ??
+      message?.from_user_id ??
+      received?.contacts?.[0]?.user_id ??
+      message?.to
+    );
   }
 
   /**
@@ -868,7 +875,7 @@ export class BusinessStartupService extends ChannelStartupService {
       }
       if (received.statuses) {
         for await (const item of received.statuses) {
-          const remoteId = item?.recipient_id ?? this.phoneNumber;
+          const remoteId = item?.recipient_id ?? item?.recipient_user_id ?? this.phoneNumber;
           if (!remoteId) continue;
 
           const key: any = {

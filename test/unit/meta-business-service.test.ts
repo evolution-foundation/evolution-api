@@ -156,4 +156,28 @@ describe('BusinessStartupService, business-scoped user IDs (BSUID)', () => {
     expect(payload).toEqual(expect.objectContaining({ to: number, type: 'text' }));
     expect(payload).not.toHaveProperty('recipient');
   });
+
+  it("files a message without `from` under the contact's phone number when Meta sends it in wa_id", async () => {
+    const service = fakeService();
+    const received = fromUsernameUser('hi');
+    received.contacts[0] = { ...received.contacts[0], wa_id: number } as any;
+
+    await service.messageHandle(received, { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.MESSAGES_UPSERT,
+      expect.objectContaining({ key: expect.objectContaining({ remoteJid }) }),
+    );
+  });
+
+  it('updates the status of a message sent to a BSUID, which names only recipient_user_id', async () => {
+    const service = fakeService({
+      'wamid.out': { id: 'db-out', key: { id: 'wamid.out', remoteJid: bsuid, fromMe: true } },
+    });
+    service.phoneNumber = undefined;
+
+    await service.messageHandle({ statuses: [{ id: 'wamid.out', status: 'read', recipient_user_id: bsuid }] }, {}, {});
+
+    expect(updatedIds(service)).toEqual(['wamid.out']);
+  });
 });
