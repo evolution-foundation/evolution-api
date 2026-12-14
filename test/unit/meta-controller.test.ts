@@ -122,4 +122,18 @@ describe('MetaController.receiveWebhook', () => {
     expect(prisma.instance.findMany).not.toHaveBeenCalled();
     expect(checkNumberStatus).not.toHaveBeenCalled();
   });
+
+  it('logs the field of an account webhook on one line, whatever it contains', async () => {
+    const { controller } = build();
+    const verbose = vi.fn();
+    (controller as any).logger = { verbose, error: vi.fn(), warn: vi.fn() };
+    const forged = structuredClone(accountUpdate);
+    forged.entry[0].changes[0].field = 'account_update\n[Evolution API] ERROR fake line';
+
+    await controller.receiveWebhook(forged);
+    await flush();
+
+    expect(verbose).toHaveBeenCalledTimes(1);
+    expect(verbose.mock.calls[0][0]).not.toContain('\n');
+  });
 });
