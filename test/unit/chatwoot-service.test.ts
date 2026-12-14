@@ -248,4 +248,18 @@ describe('ChatwootService.eventWhatsapp, a message from an ad', () => {
 
     expect(createMessage.mock.calls[0]?.[2]).toContain('Hi, is this offer still on?');
   });
+
+  it('gives up on a thumbnail that does not arrive in time, and still reaches Chatwoot', async () => {
+    const get = vi
+      .spyOn(axios, 'get')
+      .mockRejectedValueOnce(Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }));
+
+    const { createMessage } = await fromAd({ ...ad, thumbnailUrl: 'https://scontent.example/slow.jpg' });
+
+    expect(get).toHaveBeenCalledWith(
+      'https://scontent.example/slow.jpg',
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(createMessage).toHaveBeenCalledTimes(1);
+  });
 });

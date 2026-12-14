@@ -1891,7 +1891,12 @@ export class ChatwootService {
     }
 
     try {
-      const imgBuffer = await axios.get(url, { responseType: 'arraybuffer' });
+      // Bounded: the message waits for this download before it reaches Chatwoot and the webhooks.
+      const imgBuffer = await axios.get(url, {
+        responseType: 'arraybuffer',
+        timeout: 10_000,
+        maxContentLength: 5 * 1024 * 1024,
+      });
 
       const extension = mimeTypes.extension(imgBuffer.headers['content-type'] as string);
       const mimeType = extension && mimeTypes.lookup(extension);
