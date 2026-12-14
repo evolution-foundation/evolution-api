@@ -310,6 +310,7 @@ export class ChatwootService {
     name?: string,
     avatar_url?: string,
     jid?: string,
+    customAttributes?: Record<string, unknown>,
   ) {
     try {
       const client = await this.clientCw(instance);
@@ -326,6 +327,7 @@ export class ChatwootService {
           name: name || phoneNumber,
           identifier: jid,
           avatar_url: avatar_url,
+          ...(customAttributes && { custom_attributes: customAttributes }),
         };
 
         // A LID is not a phone number: such a contact is known by its identifier only.
@@ -782,6 +784,15 @@ export class ChatwootService {
 
         const chatId = isGroup ? remoteJid : phoneNumber.split('@')[0].split(':')[0];
         let nameContact = !body.key.fromMe ? body.pushName : chatId;
+
+        // The WhatsApp username of someone who set one, which the key carries (Baileys 7.2, and the Cloud API). For
+        // someone who hides their number it is the only readable handle: the profile name can be empty, and the LID
+        // is just digits. It names the contact when nothing else does, and is kept in its custom attributes.
+        const username = !isGroup && !body.key.fromMe ? this.whatsappUsername(body.key) : undefined;
+        if (username && (!nameContact || /^[+\d\s]+$/.test(nameContact))) {
+          nameContact = username;
+        }
+
         const filterInbox = await this.getInbox(instance);
         if (!filterInbox) return null;
 
@@ -843,13 +854,16 @@ export class ChatwootService {
             const chatwootProfilePictureFile = contact?.thumbnail?.split('#')[0].split('?')[0].split('/').pop() || '';
             const pictureNeedsUpdate = waProfilePictureFile !== chatwootProfilePictureFile;
             const nameNeedsUpdate = !contact.name || contact.name === chatId;
+            const usernameNeedsUpdate = !!username && contact.custom_attributes?.whatsapp_username !== username;
             this.logger.verbose(`Picture needs update: ${pictureNeedsUpdate}`);
             this.logger.verbose(`Name needs update: ${nameNeedsUpdate}`);
-            if (pictureNeedsUpdate || nameNeedsUpdate) {
+            if (pictureNeedsUpdate || nameNeedsUpdate || usernameNeedsUpdate) {
               contact = await this.updateContact(instance, contact.id, {
                 ...(nameNeedsUpdate && { name: nameContact }),
                 ...(waProfilePictureFile === '' && { avatar: null }),
                 ...(pictureNeedsUpdate && { avatar_url: picture_url?.profilePictureUrl }),
+                // Chatwoot merges custom_attributes on update: the contact's other attributes stay.
+                ...(usernameNeedsUpdate && { custom_attributes: { whatsapp_username: username } }),
               });
             }
           }
@@ -862,6 +876,7 @@ export class ChatwootService {
             nameContact,
             picture_url.profilePictureUrl || null,
             phoneNumber,
+            username ? { whatsapp_username: username } : undefined,
           );
         }
 
@@ -1882,6 +1897,14 @@ export class ChatwootService {
 
   private isInteractiveButtonMessage(messageType: string, message: any) {
     return messageType === 'interactiveMessage' && message.interactiveMessage?.nativeFlowMessage?.buttons?.length > 0;
+  }
+
+  /** The WhatsApp username in a message key, as `@name` (WhatsApp sends it with or without the at sign). */
+  private whatsappUsername(key: any): string | undefined {
+    const username = String(key?.remoteJidUsername ?? '')
+      .trim()
+      .replace(/^@+/, '');
+    return username ? `@${username}` : undefined;
   }
 
   private getAdsMessage(msg: any) {

@@ -209,3 +209,54 @@ describe('ChatwootService.eventWhatsapp', () => {
     expect(createMessage).not.toHaveBeenCalled();
   });
 });
+
+describe('ChatwootService.createConversation, the WhatsApp username', () => {
+  const fromUsernameUser = (pushName?: string) => ({
+    key: { id: 'LID-U', remoteJid: lid, fromMe: false, addressingMode: 'lid', remoteJidUsername: 'maria.s' },
+    pushName,
+  });
+
+  it('names a new contact by its username when it has no profile name, and keeps the username in the contact', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue(null);
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ name: '@maria.s', custom_attributes: { whatsapp_username: '@maria.s' } }),
+    );
+  });
+
+  it('keeps the profile name of a new contact, with the username next to it', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue(null);
+
+    await service.createConversation(instance, fromUsernameUser('Maria'));
+
+    expect(client.contacts.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ name: 'Maria', custom_attributes: { whatsapp_username: '@maria.s' } }),
+    );
+  });
+
+  it('adds the username to an existing contact named by its id', async () => {
+    const { service } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({
+      id: 5,
+      name: lid.split('@')[0],
+      identifier: lid,
+      custom_attributes: { plan: 'gold' },
+    });
+    const updateContact = vi.spyOn(service, 'updateContact').mockResolvedValue({ id: 5 });
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(updateContact).toHaveBeenCalledWith(
+      expect.anything(),
+      5,
+      expect.objectContaining({
+        name: '@maria.s',
+        custom_attributes: { whatsapp_username: '@maria.s' },
+      }),
+    );
+  });
+});
