@@ -37,9 +37,20 @@ export class MetaController extends ChannelController implements ChannelControll
       }
 
       data.entry?.forEach(async (entry: any) => {
-        const numberId = entry.changes[0].value.metadata.phone_number_id;
+        // Account webhooks (account_update, account_alerts, phone_number_quality_update...) belong to the WABA, not to
+        // a phone number, and carry no metadata: reading it unguarded threw inside this callback, which nothing awaits,
+        // so each one ended as an unhandled rejection.
+        const change = entry?.changes?.[0];
+        const numberId = change?.value?.metadata?.phone_number_id;
 
         if (!numberId) {
+          if (change?.field && change.field !== 'messages') {
+            this.logger.verbose(`WebhookService -> receiveWebhookMeta -> ${change.field} has no phone number, ignored`);
+            return {
+              status: 'success',
+            };
+          }
+
           this.logger.error('WebhookService -> receiveWebhookMeta -> numberId not found');
           return {
             status: 'success',
