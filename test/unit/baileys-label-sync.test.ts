@@ -15,10 +15,12 @@ const association = (chatId: string, labelId: string, type: 'add' | 'remove' = '
 
 function fakeService(snapshot: ReturnType<typeof association>[]) {
   const transaction = { chat: { updateMany: vi.fn(), upsert: vi.fn() } };
-  const keys = { set: vi.fn() };
+  // The socket reads the sync version through its cached key store, not the raw auth state.
+  const rawKeys = { set: vi.fn() };
+  const socketKeys = { set: vi.fn() };
   const service = Object.create(BaileysStartupService.prototype);
   Object.assign(service, {
-    instance: { id: 'instance-id', name: 'baileys-test', authState: { state: { keys } } },
+    instance: { id: 'instance-id', name: 'baileys-test', authState: { state: { keys: rawKeys } } },
     eventProcessingQueue: Promise.resolve(),
     logger: { log: vi.fn(), error: vi.fn(), verbose: vi.fn(), warn: vi.fn(), info: vi.fn() },
     prismaRepository: {
@@ -26,7 +28,7 @@ function fakeService(snapshot: ReturnType<typeof association>[]) {
       $transaction: vi.fn(async (work) => work(transaction)),
     },
     client: {
-      authState: { keys },
+      authState: { keys: socketKeys },
       // The forced resync replays the account's label associations through the label handler.
       resyncAppState: vi.fn(async () => snapshot.forEach((event) => service.collectLabelAssociationSnapshot(event))),
     },
@@ -50,6 +52,17 @@ describe('BaileysStartupService.syncLabels', () => {
     await syncLabels(service);
 
     expect(service.client.resyncAppState).toHaveBeenCalledWith(['regular'], true);
+  });
+
+  it('resets the regular sync version through the socket key store, so the cached version is dropped', async () => {
+    const { service } = fakeService([]);
+
+    await syncLabels(service);
+
+    expect(service.client.authState.keys.set).toHaveBeenCalledWith({ 'app-state-sync-version': { regular: null } });
+    expect(service.client.authState.keys.set.mock.invocationCallOrder[0]).toBeLessThan(
+      service.client.resyncAppState.mock.invocationCallOrder[0],
+    );
   });
 
   it('replaces the chat labels with the snapshot, dropping labels that are gone', async () => {
