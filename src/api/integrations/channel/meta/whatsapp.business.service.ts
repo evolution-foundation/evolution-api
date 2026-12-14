@@ -134,7 +134,8 @@ export class BusinessStartupService extends ChannelStartupService {
     const remoteId = this.resolveRemoteId(normalizedContent);
 
     try {
-      this.loadChatwoot();
+      // Awaited: right after a restart the settings are not in memory yet, and the message would skip Chatwoot.
+      await this.loadChatwoot();
 
       await this.eventHandler(normalizedContent);
 
@@ -1260,6 +1261,12 @@ export class BusinessStartupService extends ChannelStartupService {
       this.logger.log(messageRaw);
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
+
+      // The Chatwoot settings are read when a webhook arrives, so a message sent before the first one after a restart
+      // skipped Chatwoot. `enabled` stays undefined until they are read (and for an instance without Chatwoot settings).
+      if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled === undefined) {
+        await this.loadChatwoot().catch((error) => this.logger.warn(`Could not load the Chatwoot settings: ${error}`));
+      }
 
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled && !isIntegration) {
         this.chatwootService.eventWhatsapp(

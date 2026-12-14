@@ -110,3 +110,68 @@ describe('BusinessStartupService.audioWhatsapp', () => {
     expect(media.mimetype).toBe('audio/mpeg');
   });
 });
+
+describe('BusinessStartupService, Chatwoot settings before the first message', () => {
+  const withChatwoot = () => {
+    const service = fakeService();
+    service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
+    service.chatwootService = { eventWhatsapp: vi.fn(async () => undefined) };
+    service.localChatwoot = {};
+    service.loadChatwoot = vi.fn(async () => {
+      service.localChatwoot.enabled = true;
+    });
+    return service;
+  };
+
+  it('copies to Chatwoot a message sent before any webhook loaded the settings', async () => {
+    const service = withChatwoot();
+
+    await service.textMessage({ number, text: 'hello' });
+
+    expect(service.loadChatwoot).toHaveBeenCalled();
+    expect(service.chatwootService.eventWhatsapp).toHaveBeenCalledWith(
+      Events.SEND_MESSAGE,
+      expect.anything(),
+      expect.objectContaining({ key: expect.objectContaining({ fromMe: true }) }),
+    );
+  });
+
+  it('handles a webhook only once the Chatwoot settings are loaded', async () => {
+    const service = withChatwoot();
+    let loaded!: () => void;
+    service.loadChatwoot = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          loaded = () => {
+            service.localChatwoot.enabled = true;
+            resolve();
+          };
+        }),
+    );
+    service.eventHandler = vi.fn(async () => undefined);
+    const webhook = {
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+                messages: [
+                  { from: number, id: 'wamid.in', timestamp: '1700000000', type: 'text', text: { body: 'hi' } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const handling = service.connectToWhatsapp(webhook);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(service.eventHandler).not.toHaveBeenCalled();
+
+    loaded();
+    await handling;
+    expect(service.eventHandler).toHaveBeenCalled();
+  });
+});
