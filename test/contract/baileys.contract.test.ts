@@ -348,6 +348,52 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('replacing the socket of a live connection', () => {
+    const settle = async () => {
+      await service.eventProcessingQueue;
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+
+    // removeProfilePicture, updateProfilePicture and updatePrivacySettings call reloadConnection()
+    // while the connection is open, so createClient() opens a second socket with the same credentials.
+    const openAndReplace = async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+
+      const previous = socket;
+      previous.removeProfilePicture = vi.fn(async () => undefined);
+      const next = fakeSocket();
+      socketRef.current = next;
+
+      await service.removeProfilePicture();
+      await vi.waitFor(() => expect(service.client).toBe(next));
+
+      return { previous, next };
+    };
+
+    it('ends the socket it replaces', async () => {
+      const { previous } = await openAndReplace();
+
+      expect(previous.end).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores the close of the replaced socket, so WhatsApp evicting it (440) neither ends the new socket nor logs the instance out', async () => {
+      const { previous, next } = await openAndReplace();
+      const instanceEvents = vi.spyOn(service.eventEmitter, 'emit');
+      emitMock.mockClear();
+
+      await previous.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: { output: { statusCode: 440 } } } },
+      });
+      await settle();
+
+      expect(next.end).not.toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('open');
+      expect(instanceEvents).not.toHaveBeenCalledWith('logout.instance', expect.anything(), expect.anything());
+      expect(emitMock).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'status.instance' }));
+    });
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {

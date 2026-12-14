@@ -875,7 +875,13 @@ export class BaileysStartupService extends ChannelStartupService {
     this.endSession = false;
     this.isDeleting = false;
 
+    const replacedClient = this.client;
+
     this.client = makeWASocket(socketConfig);
+
+    if (replacedClient && replacedClient !== this.client) {
+      this.endReplacedClient(replacedClient);
+    }
 
     if (this.localSettings.wavoipToken && this.localSettings.wavoipToken.length > 0) {
       useVoiceCallsBaileys(this.localSettings.wavoipToken, this.client, this.connectionStatus.state as any, true);
@@ -906,6 +912,26 @@ export class BaileysStartupService extends ChannelStartupService {
     this.phoneNumber = number;
 
     return this.client;
+  }
+
+  /**
+   * Ends a socket that createClient() has just replaced.
+   *
+   * reloadConnection() runs on a live connection (after a profile picture or privacy change), and two
+   * overlapping connectToWhatsapp() calls each create a socket: either way the replaced socket is still
+   * logged in with the same credentials. WhatsApp keeps one connection per linked device and evicts the
+   * other with `conflict: replaced` (440), a close that takes the no-reconnect path and logs the instance
+   * out, wiping its session. Its connection updates, that close included, are ignored (see eventHandler).
+   */
+  private endReplacedClient(client: WASocket) {
+    const warn = (error: unknown) =>
+      this.logger.warn(`Could not end the replaced socket: ${(error as Error)?.message ?? String(error)}`);
+
+    try {
+      Promise.resolve(client.end(new Error('Replaced by a new socket'))).catch(warn);
+    } catch (error) {
+      warn(error);
+    }
   }
 
   public async connectToWhatsapp(number?: string): Promise<WASocket> {
@@ -2218,7 +2244,9 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private eventHandler() {
-    this.client.ev.process(async (events) => {
+    const client = this.client;
+
+    client.ev.process(async (events) => {
       this.eventProcessingQueue = this.eventProcessingQueue.then(async () => {
         try {
           if (!this.endSession) {
@@ -2246,7 +2274,9 @@ export class BaileysStartupService extends ChannelStartupService {
               this.sendDataWebhook(Events.CALL, call);
             }
 
-            if (events['connection.update']) {
+            // A socket replaced by createClient() still reports its own state, its close included. That is
+            // not the state of this instance, which runs on the new socket now.
+            if (events['connection.update'] && client === this.client) {
               this.connectionUpdate(events['connection.update']);
             }
 
