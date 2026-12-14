@@ -67,6 +67,7 @@ import { Events, MessageSubtype, TypeMediaMessage, wa } from '@api/types/wa.type
 import { CacheEngine } from '@cache/cacheengine';
 import {
   AudioConverter,
+  Baileys,
   CacheConf,
   Chatwoot,
   ConfigService,
@@ -161,7 +162,7 @@ import sharp from 'sharp';
 import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
-import { isLogoutStreamError, reconnectDelayMs } from './baileys-reconnect';
+import { isLogoutStreamError, ReconnectCircuit, reconnectDelayMs } from './baileys-reconnect';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { shouldPersistConnectionStatus } from './helpers/connectionStatus.helper';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
@@ -286,6 +287,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private restartPromise?: Promise<WASocket>;
   private _lastStream515At = 0;
   private reconnectAttempts = 0;
+  private reconnectCircuit = new ReconnectCircuit(this.configService.get<Baileys>('BAILEYS').RECONNECT);
   private reconnectTimer: NodeJS.Timeout | undefined;
 
   // Cumulative history sync counters (reset on new sync or completion)
@@ -620,7 +622,23 @@ export class BaileysStartupService extends ChannelStartupService {
         instanceName: this.instance.name,
       });
 
-      if (delayMs !== false) {
+      const stopped = delayMs === false ? undefined : this.reconnectCircuit.allow(this.reconnectAttempts + 1);
+      if (stopped && stopped !== 'retry') {
+        this.logger.warn({
+          message: 'Not reconnecting: automatic reconnect limit reached',
+          reason: stopped,
+          statusCode,
+          attempts: this.reconnectAttempts,
+          instanceName: this.instance.name,
+        });
+        await this.persistConnectionStatus('close', eventOrder);
+        if (eventOrder !== this.connectionEventOrder) return;
+        this.sendDataWebhook(Events.CONNECTION_UPDATE, {
+          instance: this.instance.name,
+          ...this.stateConnection,
+          reconnectStopped: stopped,
+        });
+      } else if (delayMs !== false) {
         this.reconnectAttempts++;
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(async () => {
@@ -664,6 +682,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
     if (connection === 'open') {
       this.reconnectAttempts = 0;
+      this.reconnectCircuit.opened();
       if (!this.client?.user?.id) {
         this.logger.warn('connectionUpdate: connection open but client.user is undefined, skipping');
         return;

@@ -327,7 +327,11 @@ export type Webhook = {
 };
 export type Pusher = { ENABLED: boolean; GLOBAL?: GlobalPusher; EVENTS: EventsPusher };
 export type ConfigSessionPhone = { CLIENT: string; NAME: string };
-export type Baileys = { VERSION?: string; VERSION_NEGATIVE_TTL_SECONDS: number };
+export type Baileys = {
+  VERSION?: string;
+  VERSION_NEGATIVE_TTL_SECONDS: number;
+  RECONNECT: { MAX_ATTEMPTS: number; CIRCUIT_MAX_DROPS: number; CIRCUIT_WINDOW_MS: number; STABLE_MS: number };
+};
 export type QrCode = { LIMIT: number; COLOR: string };
 export type EvolutionBot = { ENABLED: boolean };
 export type Typebot = { ENABLED: boolean; API_VERSION: string; SEND_MEDIA_BASE64: boolean };
@@ -456,6 +460,11 @@ export interface Env {
 }
 
 export type Key = keyof Env;
+
+function nonNegativeInteger(value: string | undefined, fallback: number) {
+  const parsed = Number(value?.trim() || NaN);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 export class ConfigService {
   constructor() {
@@ -860,6 +869,12 @@ export class ConfigService {
         VERSION: process.env?.CONFIG_BAILEYS_VERSION,
         VERSION_NEGATIVE_TTL_SECONDS:
           Number.isSafeInteger(versionNegativeTtl) && versionNegativeTtl > 0 ? versionNegativeTtl : 0,
+        RECONNECT: {
+          MAX_ATTEMPTS: nonNegativeInteger(process.env.CONFIG_RECONNECT_MAX_ATTEMPTS, 0),
+          CIRCUIT_MAX_DROPS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_MAX_DROPS, 0),
+          CIRCUIT_WINDOW_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_WINDOW_MS, 1_800_000),
+          STABLE_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_STABLE_MS, 120_000),
+        },
       },
       QRCODE: {
         LIMIT: Number.parseInt(process.env.QRCODE_LIMIT) || 30,
