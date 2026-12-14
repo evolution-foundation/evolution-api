@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
@@ -207,5 +208,44 @@ describe('ChatwootService.eventWhatsapp', () => {
     });
 
     expect(createMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatwootService.eventWhatsapp, a message from an ad', () => {
+  const fromAd = async (externalAdReply: Record<string, string>) => {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+    const sendData = vi.spyOn(service, 'sendData').mockResolvedValue({ id: 2 });
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'IN-AD', remoteJid: phoneJid, fromMe: false },
+      pushName: 'Maria',
+      message: { conversation: 'Hi, is this offer still on?' },
+      contextInfo: { externalAdReply },
+      messageType: 'conversation',
+    });
+
+    return { createMessage, sendData };
+  };
+
+  const ad = { title: 'Free check-up', body: 'Book this week', sourceUrl: 'https://fb.me/ad' };
+
+  it('still reaches Chatwoot, as text, when the ad thumbnail cannot be downloaded', async () => {
+    vi.spyOn(axios, 'get').mockRejectedValueOnce(new Error('Request failed with status code 403'));
+
+    const { createMessage } = await fromAd({ ...ad, thumbnailUrl: 'https://scontent.example/expired.jpg' });
+
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(createMessage.mock.calls[0][2]).toBe(
+      'Hi, is this offer still on?\n\n\n**Free check-up**\nBook this week\nhttps://fb.me/ad',
+    );
+  });
+
+  it('still reaches Chatwoot, as text, when the ad has no thumbnail', async () => {
+    const { createMessage } = await fromAd(ad);
+
+    expect(createMessage.mock.calls[0]?.[2]).toContain('Hi, is this offer still on?');
   });
 });

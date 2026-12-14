@@ -1884,6 +1884,41 @@ export class ChatwootService {
     return messageType === 'interactiveMessage' && message.interactiveMessage?.nativeFlowMessage?.buttons?.length > 0;
   }
 
+  /** The ad's thumbnail, cropped for the card; `null` when there is none or it cannot be downloaded or read. */
+  private async getAdThumbnail(url: string): Promise<{ stream: Readable; fileName: string } | null> {
+    if (!url) {
+      return null;
+    }
+
+    try {
+      const imgBuffer = await axios.get(url, { responseType: 'arraybuffer' });
+
+      const extension = mimeTypes.extension(imgBuffer.headers['content-type'] as string);
+      const mimeType = extension && mimeTypes.lookup(extension);
+      if (!mimeType) {
+        this.logger.warn('mimetype of Ads message not found');
+        return null;
+      }
+
+      const random = Math.random().toString(36).substring(7);
+      const fileName = `${random}.${mimeTypes.extension(mimeType)}`;
+
+      const img = await Jimp.read(Buffer.from(imgBuffer.data, 'binary'));
+      await img.cover({ w: 320, h: 180 });
+      const processedBuffer = await img.getBuffer(JimpMime.png);
+
+      const stream = new Readable();
+      stream._read = () => {}; // _read is required but you can noop it
+      stream.push(processedBuffer);
+      stream.push(null);
+
+      return { stream, fileName };
+    } catch (error) {
+      this.logger.warn(`Ad thumbnail not available, sending the ad card as text: ${error?.message ?? error}`);
+      return null;
+    }
+  }
+
   private getAdsMessage(msg: any) {
     interface AdsMessage {
       title: string;
@@ -2495,32 +2530,6 @@ export class ChatwootService {
 
         const isAdsMessage = (adsMessage && adsMessage.title) || adsMessage.body || adsMessage.thumbnailUrl;
         if (isAdsMessage) {
-          const imgBuffer = await axios.get(adsMessage.thumbnailUrl, { responseType: 'arraybuffer' });
-
-          const extension = mimeTypes.extension(imgBuffer.headers['content-type'] as string);
-          const mimeType = extension && mimeTypes.lookup(extension);
-
-          if (!mimeType) {
-            this.logger.warn('mimetype of Ads message not found');
-            return;
-          }
-
-          const random = Math.random().toString(36).substring(7);
-          const nameFile = `${random}.${mimeTypes.extension(mimeType)}`;
-          const fileData = Buffer.from(imgBuffer.data, 'binary');
-
-          const img = await Jimp.read(fileData);
-          await img.cover({
-            w: 320,
-            h: 180,
-          });
-          const processedBuffer = await img.getBuffer(JimpMime.png);
-
-          const fileStream = new Readable();
-          fileStream._read = () => {}; // _read is required but you can noop it
-          fileStream.push(processedBuffer);
-          fileStream.push(null);
-
           const truncStr = (str: string, len: number) => {
             if (!str) return '';
 
@@ -2529,17 +2538,33 @@ export class ChatwootService {
 
           const title = truncStr(adsMessage.title, 40);
           const description = truncStr(adsMessage?.body, 75);
+          const content = `${bodyMessage}\n\n\n**${title}**\n${description}\n${adsMessage.sourceUrl}`;
 
-          const send = await this.sendData(
-            getConversation,
-            fileStream,
-            nameFile,
-            messageType,
-            `${bodyMessage}\n\n\n**${title}**\n${description}\n${adsMessage.sourceUrl}`,
-            instance,
-            body,
-            'WAID:' + body.key.id,
-          );
+          // The thumbnail is a nicety. When the ad has none, or it cannot be downloaded or read (Meta's URLs expire),
+          // the card goes as text instead of the whole message being dropped, the customer's own words included.
+          const thumbnail = await this.getAdThumbnail(adsMessage.thumbnailUrl);
+          const send = thumbnail
+            ? await this.sendData(
+                getConversation,
+                thumbnail.stream,
+                thumbnail.fileName,
+                messageType,
+                content,
+                instance,
+                body,
+                'WAID:' + body.key.id,
+              )
+            : await this.createMessage(
+                instance,
+                getConversation,
+                content,
+                messageType,
+                false,
+                [],
+                body,
+                'WAID:' + body.key.id,
+                quotedMsg,
+              );
 
           if (!send) {
             this.logger.warn('message not sent');
