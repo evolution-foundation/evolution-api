@@ -772,7 +772,11 @@ export class BusinessStartupService extends ChannelStartupService {
           // await this.client.readMessages([received.key]);
         }
 
-        this.logger.log(messageRaw);
+        this.logger.verbose({
+          event: Events.MESSAGES_UPSERT,
+          messageType: messageRaw.messageType,
+          fromMe: messageRaw.key?.fromMe === true,
+        });
 
         sendTelemetry(`received.message.${messageRaw.messageType ?? 'unknown'}`);
 
@@ -1258,7 +1262,11 @@ export class BusinessStartupService extends ChannelStartupService {
         source: 'unknown',
       };
 
-      this.logger.log(messageRaw);
+      this.logger.verbose({
+        event: Events.SEND_MESSAGE,
+        messageType: messageRaw.messageType,
+        fromMe: messageRaw.key?.fromMe === true,
+      });
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
