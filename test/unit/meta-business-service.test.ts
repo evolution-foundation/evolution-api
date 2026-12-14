@@ -177,3 +177,43 @@ describe('BusinessStartupService.buttonMessage, link buttons', () => {
     ]);
   });
 });
+
+describe('BusinessStartupService.markMessageAsRead', () => {
+  const read = (id: string) => ({ id, fromMe: false, remoteJid });
+
+  function readService(post = vi.fn().mockResolvedValue({ success: true })) {
+    const service = fakeService();
+    Object.assign(service.instance, { token: 'meta-access-token', number: 'phone-number-id' });
+    service.post = post;
+    return service;
+  }
+
+  it('sends a read status to Meta for each message', async () => {
+    const service = readService();
+
+    const result = await service.markMessageAsRead({ readMessages: [read('wamid.a'), read('wamid.b')] });
+
+    expect(service.post.mock.calls).toEqual([
+      [{ messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.a' }, 'messages'],
+      [{ messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.b' }, 'messages'],
+    ]);
+    expect(result).toEqual({ message: 'Messages marked as read', read: 'success' });
+  });
+
+  it('fails with the Meta error message when Meta rejects the status', async () => {
+    const post = vi.fn().mockResolvedValue({ message: 'Invalid parameter', type: 'OAuthException', code: 100 });
+    const service = readService(post);
+
+    await expect(service.markMessageAsRead({ readMessages: [read('wamid.a')] })).rejects.toMatchObject({
+      status: 400,
+      message: [expect.stringContaining('Invalid parameter')],
+    });
+  });
+
+  it('rejects an empty list without calling Meta', async () => {
+    const service = readService();
+
+    await expect(service.markMessageAsRead({ readMessages: [] })).rejects.toMatchObject({ status: 400 });
+    expect(service.post).not.toHaveBeenCalled();
+  });
+});
