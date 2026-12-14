@@ -380,6 +380,42 @@ describe('BaileysStartupService contract', () => {
 
       expect(socket.requestPairingCode).not.toHaveBeenCalled();
     });
+
+    it('treats the number the pairing already runs for as a poll, and keeps its code', async () => {
+      await service.requestPairingCode(number);
+      await service.requestPairingCode(`+${number}`);
+
+      expect(socket.requestPairingCode).toHaveBeenCalledTimes(1);
+      expect(service.qrCode.pairingCode).toBe('PAIR1234');
+    });
+
+    it('requests a new code for another number', async () => {
+      const other = ['5511', '888888888'].join('');
+
+      await service.requestPairingCode(number);
+      await service.requestPairingCode(other);
+
+      expect(socket.requestPairingCode).toHaveBeenLastCalledWith(other);
+      expect(service.phoneNumber).toBe(other);
+    });
+
+    it('keeps only the code of the latest number when two requests overlap', async () => {
+      const other = ['5511', '888888888'].join('');
+      const answers: Record<string, (code: string) => void> = {};
+      socket.requestPairingCode = vi.fn(
+        (requested: string) => new Promise((resolve) => (answers[requested] = resolve)),
+      );
+
+      const first = service.requestPairingCode(number);
+      const second = service.requestPairingCode(other);
+      answers[other]('CODE-OTHER');
+      await second;
+      answers[number]('CODE-FIRST');
+      await first;
+
+      expect(service.phoneNumber).toBe(other);
+      expect(service.qrCode.pairingCode).toBe('CODE-OTHER');
+    });
   });
 
   describe('message lookup for Baileys', () => {

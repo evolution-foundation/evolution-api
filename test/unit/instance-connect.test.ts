@@ -7,21 +7,18 @@ import { InstanceController } from '@api/controllers/instance.controller';
 const logger = { log: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn(), verbose: vi.fn() };
 const number = ['5511', '999999999'].join('');
 
-// An instance whose socket is showing QR codes, or a pairing code for `phoneNumber`.
-function pairingInstance(phoneNumber?: string) {
-  const instance = {
+// An instance whose socket is showing QR codes. The pairing policy itself is the service's (contract tests).
+function pairingInstance() {
+  let issued: string | null = null;
+  return {
     connectionStatus: { state: 'connecting' },
-    phoneNumber,
-    pairingCode: null as string | null,
-    requestPairingCode: vi.fn(async (requested: string) => {
-      instance.phoneNumber = requested;
-      instance.pairingCode = 'PAIR1234';
+    requestPairingCode: vi.fn(async () => {
+      issued = 'PAIR1234';
     }),
     get qrCode() {
-      return { code: 'QR-1', base64: 'data:image/png;base64,', pairingCode: instance.pairingCode, count: 1 };
+      return { code: 'QR-1', base64: 'data:image/png;base64,', pairingCode: issued, count: 1 };
     },
   };
-  return instance;
 }
 
 const connect = (instance: ReturnType<typeof pairingInstance>, requested?: string) => {
@@ -33,29 +30,13 @@ const connect = (instance: ReturnType<typeof pairingInstance>, requested?: strin
 };
 
 describe('InstanceController.connectToWhatsapp while QR codes are shown', () => {
-  it('switches to a pairing code when a number comes, instead of answering pairingCode null', async () => {
+  it('asks the instance for a pairing code when a number comes, and answers with the QR payload holding it', async () => {
     const instance = pairingInstance();
 
     const result = await connect(instance, number);
 
     expect(instance.requestPairingCode).toHaveBeenCalledWith(number);
-    expect(result).toEqual(expect.objectContaining({ pairingCode: 'PAIR1234' }));
-  });
-
-  it('requests a new code when the number is a different one', async () => {
-    const instance = pairingInstance(['5511', '888888888'].join(''));
-
-    await connect(instance, number);
-
-    expect(instance.requestPairingCode).toHaveBeenCalledWith(number);
-  });
-
-  it('answers with the code already issued when the same number polls again', async () => {
-    const instance = pairingInstance(number);
-
-    await connect(instance, `+${number}`);
-
-    expect(instance.requestPairingCode).not.toHaveBeenCalled();
+    expect(result).toEqual({ code: 'QR-1', base64: 'data:image/png;base64,', pairingCode: 'PAIR1234', count: 1 });
   });
 
   it('leaves the QR codes alone when no number comes', async () => {
@@ -64,6 +45,6 @@ describe('InstanceController.connectToWhatsapp while QR codes are shown', () => 
     const result = await connect(instance);
 
     expect(instance.requestPairingCode).not.toHaveBeenCalled();
-    expect(result).toEqual(expect.objectContaining({ code: 'QR-1', pairingCode: null }));
+    expect(result).toEqual({ code: 'QR-1', base64: 'data:image/png;base64,', pairingCode: null, count: 1 });
   });
 });
