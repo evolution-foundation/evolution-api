@@ -1,4 +1,5 @@
 import axios, { AxiosError } from 'axios';
+import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
@@ -378,6 +379,74 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
       expect(createMessage).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['ENOTFOUND', 'ETIMEDOUT'])('does not try a %s again', async (code) => {
+      const { service, createMessage } = adService();
+      const get = vi.spyOn(axios, 'get').mockRejectedValue(new AxiosError(`getaddrinfo ${code}`, code));
+
+      await deliver(service, adMessage);
+
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(createMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives up when another try would pass 20 s, the fallback included', async () => {
+      const { service, createMessage } = adService();
+      await service.cache.set(
+        `${instance.instanceName}:adThumbnail-${externalAdReply.sourceId}`,
+        'https://cdn.example.com/good.jpg',
+      );
+      let now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => now);
+      // Each try takes almost the whole 10 s before the CDN answers 503.
+      const slowFailure = new AxiosError('Service Unavailable', 'ERR_BAD_RESPONSE', undefined, undefined, {
+        status: 503,
+      } as any);
+      const get = vi.spyOn(axios, 'get').mockImplementation(async () => {
+        now += 9_900;
+        throw slowFailure;
+      });
+
+      await deliver(service, adMessage);
+
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(createMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not take an answer without a known type, nor keep its URL', async () => {
+      const { service, sendData } = adService();
+      const untyped = { data: Buffer.from('?'), headers: {} };
+      const get = vi
+        .spyOn(axios, 'get')
+        .mockResolvedValueOnce(image)
+        .mockResolvedValueOnce(untyped)
+        .mockResolvedValueOnce(image);
+
+      await deliver(service, fromSameAd('AD-1', 'https://cdn.example.com/good.jpg'));
+      await deliver(service, fromSameAd('AD-2', 'https://cdn.example.com/untyped'));
+
+      expect(get.mock.calls.map(([url]) => url)).toEqual([
+        'https://cdn.example.com/good.jpg',
+        'https://cdn.example.com/untyped',
+        'https://cdn.example.com/good.jpg',
+      ]);
+      expect(sendData).toHaveBeenCalledTimes(2);
+      expect(await service.cache.get(`${instance.instanceName}:adThumbnail-${externalAdReply.sourceId}`)).toBe(
+        'https://cdn.example.com/good.jpg',
+      );
+    });
+
+    it('keeps the fallback URL for another day each time it is used', async () => {
+      const { service } = adService();
+      const key = `${instance.instanceName}:adThumbnail-${externalAdReply.sourceId}`;
+      await service.cache.set(key, 'https://cdn.example.com/good.jpg');
+      vi.spyOn(axios, 'get').mockRejectedValueOnce(refused()).mockResolvedValueOnce(image);
+      service.cache.set.mockClear();
+
+      await deliver(service, fromSameAd('AD-2', 'https://cdn.example.com/refused.jpg'));
+
+      expect(service.cache.set).toHaveBeenCalledWith(key, 'https://cdn.example.com/good.jpg', 24 * 60 * 60);
+    });
+
     it('does not try a refused URL again, and uses the last thumbnail of the same ad that downloaded', async () => {
       const { service, sendData } = adService();
       const get = vi
@@ -396,6 +465,24 @@ describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () =>
       ]);
       expect(sendData).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("posts the card to its own instance's Chatwoot account, whichever instance the service last served", async () => {
+    const { service } = buildService();
+    const own = { ...provider, accountId: 11, url: 'http://own.chatwoot', token: 'own-token' };
+    service.provider = { ...provider, accountId: 22, url: 'http://other.chatwoot', token: 'other-token' };
+    vi.spyOn(service, 'getProvider').mockResolvedValue(own);
+    const request = vi.spyOn(axios, 'request').mockResolvedValue({ data: { id: 3 } });
+    const stream = Readable.from([Buffer.from('image')]);
+
+    await service.sendData(42, stream, 'ad.png', 'incoming', 'hi', instance, undefined, 'WAID:AD-1');
+
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'http://own.chatwoot/api/v1/accounts/11/conversations/42/messages',
+        headers: expect.objectContaining({ api_access_token: 'own-token' }),
+      }),
+    );
   });
 
   it('sends the thumbnail as it came, with the ad referral, when it cannot be resized', async () => {
