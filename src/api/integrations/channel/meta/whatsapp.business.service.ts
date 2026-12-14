@@ -926,11 +926,8 @@ export class BusinessStartupService extends ChannelStartupService {
 
             this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event);
 
-            await this.prismaRepository.messageUpdate.create({
-              data: update.data,
-            });
-
             // The delivery status reaches the Chatwoot copy of the message too, with Meta's reason when it failed.
+            // Before the status is stored: a failed write must not keep it from Chatwoot as well.
             if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
               const error = item.errors?.[0];
               this.chatwootService.updateMessageStatus(
@@ -940,6 +937,10 @@ export class BusinessStartupService extends ChannelStartupService {
                 error?.error_data?.details || error?.title || error?.message,
               );
             }
+
+            await this.prismaRepository.messageUpdate.create({
+              data: update.data,
+            });
 
             if (findMessage.webhookUrl) {
               await axios.post(findMessage.webhookUrl, update.data);

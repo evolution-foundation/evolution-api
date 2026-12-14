@@ -155,6 +155,20 @@ describe('BusinessStartupService, delivery status to Chatwoot', () => {
     );
   });
 
+  it('passes the status to Chatwoot even when storing it fails', async () => {
+    const service = withChatwoot();
+    service.prismaRepository.messageUpdate.create = vi.fn(async () => Promise.reject(new Error('database is down')));
+
+    await service.messageHandle({ statuses: [status('wamid.known')] }, {}, {});
+
+    expect(service.chatwootService.updateMessageStatus).toHaveBeenCalledWith(
+      expect.anything(),
+      'wamid.known',
+      'READ',
+      undefined,
+    );
+  });
+
   it("passes Meta's reason along with a failure", async () => {
     const service = withChatwoot();
     const failed = status('wamid.known', {
