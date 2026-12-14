@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // The channel services and server.module import each other; the module is not needed here.
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
 
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
+import { CacheService } from '@api/services/cache.service';
 
 const groupJid = ['1203630', '00000001'].join('') + '@g.us';
 
@@ -139,5 +140,75 @@ describe('BaileysStartupService.updateGParticipant', () => {
     expect(service.sendMessageWithTyping).not.toHaveBeenCalled();
     expect(service.client.groupMetadata).not.toHaveBeenCalled();
     expect(updateParticipants[0].invite).toBeUndefined();
+  });
+});
+
+describe('group metadata cache after the instance leaves a group', () => {
+  const ownNumber = ['5511', '900000000'].join('');
+  const ownLid = ['1987', '00000000'].join('');
+  const other = ['5511', '900000003'].join('') + '@s.whatsapp.net';
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function serviceWithCache() {
+    const cacheDelete = vi.spyOn(CacheService.prototype, 'delete').mockResolvedValue(undefined);
+    const service = fakeService();
+    service.client = {
+      user: { id: `${ownNumber}:12@s.whatsapp.net`, lid: `${ownLid}:12@lid` },
+      groupLeave: vi.fn(async () => undefined),
+    };
+    service.updateGroupMetadataCache = vi.fn(async () => null);
+    return { service, cacheDelete };
+  }
+
+  it('drops the group when the instance is removed by phone number', async () => {
+    const { service, cacheDelete } = serviceWithCache();
+
+    await service.syncGroupMetadataCache({
+      id: groupJid,
+      participants: [`${ownNumber}@s.whatsapp.net`],
+      action: 'remove',
+    });
+
+    expect(cacheDelete).toHaveBeenCalledWith(groupJid);
+    expect(service.updateGroupMetadataCache).not.toHaveBeenCalled();
+  });
+
+  it('drops the group when the instance is removed by LID', async () => {
+    const { service, cacheDelete } = serviceWithCache();
+
+    await service.syncGroupMetadataCache({ id: groupJid, participants: [{ id: `${ownLid}@lid` }], action: 'remove' });
+
+    expect(cacheDelete).toHaveBeenCalledWith(groupJid);
+  });
+
+  it('refreshes the group when someone else is removed', async () => {
+    const { service, cacheDelete } = serviceWithCache();
+
+    await service.syncGroupMetadataCache({ id: groupJid, participants: [{ id: other }], action: 'remove' });
+
+    expect(cacheDelete).not.toHaveBeenCalled();
+    expect(service.updateGroupMetadataCache).toHaveBeenCalledWith(groupJid);
+  });
+
+  it('refreshes the group when the instance is added back', async () => {
+    const { service, cacheDelete } = serviceWithCache();
+
+    await service.syncGroupMetadataCache({
+      id: groupJid,
+      participants: [`${ownNumber}@s.whatsapp.net`],
+      action: 'add',
+    });
+
+    expect(cacheDelete).not.toHaveBeenCalled();
+    expect(service.updateGroupMetadataCache).toHaveBeenCalledWith(groupJid);
+  });
+
+  it('drops the group after leaving it through the API', async () => {
+    const { service, cacheDelete } = serviceWithCache();
+
+    await expect(service.leaveGroup({ groupJid })).resolves.toEqual({ groupJid, leave: true });
+
+    expect(cacheDelete).toHaveBeenCalledWith(groupJid);
   });
 });

@@ -2135,7 +2135,7 @@ export class BaileysStartupService extends ChannelStartupService {
         this.sendDataWebhook(Events.GROUP_PARTICIPANTS_UPDATE, participantsUpdate);
       }
 
-      this.updateGroupMetadataCache(participantsUpdate.id);
+      this.syncGroupMetadataCache(participantsUpdate);
     },
   };
 
@@ -4943,6 +4943,24 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  // A group the instance was removed from would otherwise keep answering as existing from the cache.
+  private async syncGroupMetadataCache(update: { id: string; participants: unknown[]; action: string }) {
+    const ownJids = [this.instance.wuid, this.client?.user?.id, this.client?.user?.lid]
+      .filter(Boolean)
+      .map((jid) => jidNormalizedUser(jid));
+    const removedSelf =
+      update.action === 'remove' &&
+      update.participants.some((participant: any) =>
+        [participant, participant?.id, participant?.phoneNumber, participant?.lid].some(
+          (jid) => typeof jid === 'string' && ownJids.includes(jidNormalizedUser(jid)),
+        ),
+      );
+
+    if (!removedSelf) return this.updateGroupMetadataCache(update.id);
+
+    await groupMetadataCache.delete(update.id).catch((error) => this.logger.error(error));
+  }
+
   private getGroupMetadataCache = async (groupJid: string) => {
     if (!isJidGroup(groupJid)) return null;
 
@@ -5330,6 +5348,7 @@ export class BaileysStartupService extends ChannelStartupService {
   public async leaveGroup(id: GroupJid) {
     try {
       await this.client.groupLeave(id.groupJid);
+      await groupMetadataCache.delete(id.groupJid).catch((error) => this.logger.error(error));
       return { groupJid: id.groupJid, leave: true };
     } catch (error) {
       throw new BadRequestException('Unable to leave the group', error.toString());
