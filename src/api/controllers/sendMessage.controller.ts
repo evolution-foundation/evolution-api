@@ -4,10 +4,13 @@ import {
   SendButtonsDto,
   SendCarouselDto,
   SendContactDto,
+  SendEventResponseDto,
   SendListDto,
   SendLocationDto,
   SendMediaDto,
   SendPollDto,
+  SendPollVoteDto,
+  SendProductDto,
   SendPtvDto,
   SendReactionDto,
   SendStatusDto,
@@ -95,6 +98,14 @@ export class SendMessageController {
     return await this.waMonitor.waInstances[instanceName].contactMessage(data);
   }
 
+  public async sendPollVote({ instanceName }: InstanceDto, data: SendPollVoteDto) {
+    return await this.waMonitor.waInstances[instanceName].pollVoteMessage(data);
+  }
+
+  public async sendEventResponse({ instanceName }: InstanceDto, data: SendEventResponseDto) {
+    return await this.waMonitor.waInstances[instanceName].eventResponseMessage(data);
+  }
+
   public async sendReaction({ instanceName }: InstanceDto, data: SendReactionDto) {
     if (!isEmoji(data.reaction)) {
       throw new BadRequestException('Reaction must be a single emoji or empty string');
@@ -104,6 +115,13 @@ export class SendMessageController {
 
   public async sendPoll({ instanceName }: InstanceDto, data: SendPollDto) {
     return await this.waMonitor.waInstances[instanceName].pollMessage(data);
+  }
+
+  public async sendProduct({ instanceName }: InstanceDto, data: SendProductDto) {
+    if (!isURL(data?.productImage) && !isBase64(data?.productImage)) {
+      throw new BadRequestException('productImage must be a URL or base64 string');
+    }
+    return await this.waMonitor.waInstances[instanceName].productMessage(data);
   }
 
   public async sendStatus({ instanceName }: InstanceDto, data: SendStatusDto, file?: any) {
