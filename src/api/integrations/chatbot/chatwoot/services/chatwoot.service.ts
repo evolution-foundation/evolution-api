@@ -910,13 +910,16 @@ export class ChatwootService {
             this.logger.verbose(`Picture needs update: ${pictureNeedsUpdate}`);
             this.logger.verbose(`Name needs update: ${nameNeedsUpdate}`);
             if (pictureNeedsUpdate || nameNeedsUpdate || usernameNeedsUpdate) {
-              contact = await this.updateContact(instance, contact.id, {
-                ...(nameNeedsUpdate && { name: nameContact }),
-                ...(waProfilePictureFile === '' && { avatar: null }),
-                ...(pictureNeedsUpdate && { avatar_url: picture_url?.profilePictureUrl }),
-                // Chatwoot merges custom_attributes on update: the contact's other attributes stay.
-                ...(usernameNeedsUpdate && { custom_attributes: { whatsapp_username: username } }),
-              });
+              // A failed update (updateContact returns null) leaves the contact as it was: the message still goes
+              // to its conversation, and the next message retries the update.
+              contact =
+                (await this.updateContact(instance, contact.id, {
+                  ...(nameNeedsUpdate && { name: nameContact }),
+                  ...(waProfilePictureFile === '' && { avatar: null }),
+                  ...(pictureNeedsUpdate && { avatar_url: picture_url?.profilePictureUrl }),
+                  // Chatwoot merges custom_attributes on update: the contact's other attributes stay.
+                  ...(usernameNeedsUpdate && { custom_attributes: { whatsapp_username: username } }),
+                })) ?? contact;
             }
           }
         } else {

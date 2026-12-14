@@ -429,4 +429,15 @@ describe('ChatwootService.createConversation, the WhatsApp username', () => {
       }),
     );
   });
+
+  it('still opens the conversation when Chatwoot fails the contact update', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({ id: 5, name: 'Maria', identifier: lid });
+    client.contacts.update.mockRejectedValue(new Error('Chatwoot unavailable'));
+
+    const conversationId = await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.update).toHaveBeenCalled();
+    expect(conversationId).toBe(99);
+  });
 });
