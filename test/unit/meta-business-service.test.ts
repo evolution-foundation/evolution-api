@@ -264,6 +264,38 @@ describe('BusinessStartupService, a user who first wrote under their BSUID', () 
     expect(filedUnder(service)).toBe(remoteJid);
   });
 
+  it('keeps the BSUID chat on a tie', async () => {
+    const service = withHistory([
+      { remoteJid, fromMe: false, messageTimestamp: 1700000000 },
+      { remoteJid: bsuid, fromMe: false, messageTimestamp: 1700000000 },
+    ]);
+
+    await service.messageHandle(withNumber('same second'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(filedUnder(service)).toBe(bsuid);
+  });
+
+  it('still files the message, under the phone number, when the lookup fails', async () => {
+    const service = withHistory([]);
+    service.prismaRepository.message.findFirst = vi.fn(async () => Promise.reject(new Error('database is down')));
+
+    await service.messageHandle(withNumber('hello?'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(filedUnder(service)).toBe(remoteJid);
+  });
+
+  it("keeps the user's contact in the BSUID chat, and touches only this instance's contact", async () => {
+    const service = withHistory([{ remoteJid: bsuid, fromMe: false, messageTimestamp: 1700000000 }]);
+    service.prismaRepository.contact.findFirst = vi.fn(async () => ({ remoteJid: bsuid, pushName: 'Maria' }));
+
+    await service.messageHandle(withNumber('ok, thanks'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(service.prismaRepository.contact.updateMany).toHaveBeenCalledWith({
+      where: { instanceId: 'instance-id', remoteJid: bsuid },
+      data: expect.objectContaining({ remoteJid: bsuid }),
+    });
+  });
+
   it('looks nothing up for a message that comes without a BSUID', async () => {
     const service = withHistory([]);
     const received = withNumber('hi');

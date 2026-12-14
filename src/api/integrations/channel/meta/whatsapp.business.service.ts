@@ -247,11 +247,19 @@ export class BusinessStartupService extends ChannelStartupService {
         select: { messageTimestamp: true },
       });
 
-    const [underBsuid, underNumber] = await Promise.all([firstIncoming(bsuidJid), firstIncoming(remoteJid)]);
-    const startedUnderBsuid =
-      underBsuid && (!underNumber || Number(underBsuid.messageTimestamp) < Number(underNumber.messageTimestamp));
+    try {
+      const [underBsuid, underNumber] = await Promise.all([firstIncoming(bsuidJid), firstIncoming(remoteJid)]);
+      // On a tie, the BSUID: it is the id that does not change.
+      const startedUnderBsuid =
+        underBsuid && (!underNumber || Number(underBsuid.messageTimestamp) <= Number(underNumber.messageTimestamp));
 
-    return startedUnderBsuid ? bsuidJid : remoteJid;
+      return startedUnderBsuid ? bsuidJid : remoteJid;
+    } catch (error) {
+      // The lookup only refines where the message goes: without it, the message goes under the phone number, as
+      // before, and is not lost.
+      this.logger.warn(`Could not look up the chat of BSUID ${bsuid}: ${error?.message ?? error}`);
+      return remoteJid;
+    }
   }
 
   /**
@@ -868,8 +876,11 @@ export class BusinessStartupService extends ChannelStartupService {
         const contactPhone = incomingContact?.profile?.phone ?? incomingContact?.wa_id ?? remoteId;
         if (!contactPhone) return;
 
+        // A user kept in their BSUID chat (keepBsuidChat) keeps their contact there too, not under the phone number.
+        const contactJid = isBsuid(remoteJid) ? remoteJid : createJid(contactPhone);
+
         const contactRaw: any = {
-          remoteJid: createJid(contactPhone),
+          remoteJid: contactJid,
           pushName,
           // profilePicUrl: '',
           instanceId: this.instanceId,
@@ -881,7 +892,7 @@ export class BusinessStartupService extends ChannelStartupService {
 
         if (contact) {
           const contactRaw: any = {
-            remoteJid: createJid(contactPhone),
+            remoteJid: contactJid,
             pushName,
             // profilePicUrl: '',
             instanceId: this.instanceId,
@@ -898,7 +909,7 @@ export class BusinessStartupService extends ChannelStartupService {
           }
 
           await this.prismaRepository.contact.updateMany({
-            where: { remoteJid: contact.remoteJid },
+            where: { instanceId: this.instanceId, remoteJid: contact.remoteJid },
             data: contactRaw,
           });
           return;
