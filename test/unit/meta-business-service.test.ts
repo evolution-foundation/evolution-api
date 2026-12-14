@@ -112,6 +112,13 @@ describe('BusinessStartupService.audioWhatsapp', () => {
 });
 
 describe('BusinessStartupService, Chatwoot settings before the first message', () => {
+  const settingsRow = {
+    enabled: true,
+    accountId: '1',
+    token: 'token',
+    url: 'http://chatwoot.local',
+    nameInbox: 'meta',
+  };
   const webhook = {
     entry: [
       {
@@ -127,28 +134,59 @@ describe('BusinessStartupService, Chatwoot settings before the first message', (
     ],
   };
 
-  const withChatwoot = () => {
+  // The real loadChatwoot() runs and reads the settings row through this repository mock (null: no row).
+  const withChatwoot = (row: Record<string, unknown> | null = settingsRow) => {
     const service = fakeService();
     service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
     service.chatwootService = { eventWhatsapp: vi.fn(async () => undefined) };
     service.localChatwoot = {};
-    service.loadChatwoot = vi.fn(async () => {
-      service.localChatwoot.enabled = true;
-    });
+    service.prismaRepository.chatwoot = { findUnique: vi.fn(async () => row) };
     return service;
   };
 
-  it('copies to Chatwoot a message sent before any webhook loaded the settings', async () => {
+  it('copies to Chatwoot a message sent before any webhook, only once the settings are read', async () => {
     const service = withChatwoot();
+    let read!: () => void;
+    service.prismaRepository.chatwoot.findUnique = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          read = () => resolve(settingsRow);
+        }),
+    );
 
-    await service.textMessage({ number, text: 'hello' });
+    const sending = service.textMessage({ number, text: 'hello' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(service.prismaRepository.chatwoot.findUnique).toHaveBeenCalled();
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
 
-    expect(service.loadChatwoot).toHaveBeenCalled();
+    read();
+    await sending;
     expect(service.chatwootService.eventWhatsapp).toHaveBeenCalledWith(
       Events.SEND_MESSAGE,
       expect.anything(),
       expect.objectContaining({ key: expect.objectContaining({ fromMe: true }) }),
     );
+  });
+
+  it('reads the settings of an instance without a Chatwoot row only once', async () => {
+    const service = withChatwoot(null);
+
+    await service.textMessage({ number, text: 'one' });
+    await service.textMessage({ number, text: 'two' });
+
+    expect(service.prismaRepository.chatwoot.findUnique).toHaveBeenCalledTimes(1);
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it('reads the settings again on the next send when the read failed', async () => {
+    const service = withChatwoot();
+    service.prismaRepository.chatwoot.findUnique.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await service.textMessage({ number, text: 'one' });
+    await service.textMessage({ number, text: 'two' });
+
+    expect(service.prismaRepository.chatwoot.findUnique).toHaveBeenCalledTimes(2);
+    expect(service.chatwootService.eventWhatsapp).toHaveBeenCalledTimes(1);
   });
 
   it('handles a webhook only once the Chatwoot settings are loaded', async () => {
