@@ -24,7 +24,7 @@ import i18next from '@utils/i18n';
 import { jsonPath } from '@utils/jsonPath';
 import { sendTelemetry } from '@utils/sendTelemetry';
 import axios from 'axios';
-import { WAMessageContent, WAMessageKey } from 'baileys';
+import { proto, WAMessageContent, WAMessageKey } from 'baileys';
 import dayjs from 'dayjs';
 import FormData from 'form-data';
 import { Jimp, JimpMime } from 'jimp';
@@ -2135,8 +2135,9 @@ export class ChatwootService {
       // message found no body and never reached Chatwoot.
       templateMessage: this.getTemplateText(msg.templateMessage),
       interactiveMessage: this.getInteractiveText(msg.interactiveMessage),
-      buttonsMessage: msg.buttonsMessage?.contentText,
-      templateButtonReplyMessage: msg.templateButtonReplyMessage?.selectedDisplayText,
+      buttonsMessage: this.getButtonsMessageText(msg.buttonsMessage),
+      templateButtonReplyMessage:
+        msg.templateButtonReplyMessage?.selectedDisplayText ?? msg.templateButtonReplyMessage?.selectedId,
       buttonsResponseMessage:
         msg.buttonsResponseMessage?.selectedDisplayText ?? msg.buttonsResponseMessage?.selectedButtonId,
       interactiveResponseMessage: this.getInteractiveResponseText(msg.interactiveResponseMessage),
@@ -2149,43 +2150,69 @@ export class ChatwootService {
    * The text of a template: the Cloud API (and WhatsApp coexistence) sends it as an `interactiveMessageTemplate`,
    * Baileys as a `hydratedTemplate`.
    */
-  private getTemplateText(templateMessage: any): string | undefined {
+  private getTemplateText(templateMessage: proto.Message.ITemplateMessage): string | undefined {
     if (!templateMessage) {
       return undefined;
     }
 
     const hydrated = templateMessage.hydratedTemplate ?? templateMessage.hydratedFourRowTemplate;
 
-    return this.getInteractiveText(templateMessage.interactiveMessageTemplate) ?? hydrated?.hydratedContentText;
+    return (
+      this.getInteractiveText(templateMessage.interactiveMessageTemplate) ??
+      this.layOutWithButtons(
+        hydrated?.hydratedTitleText,
+        hydrated?.hydratedContentText,
+        hydrated?.hydratedFooterText,
+        (hydrated?.hydratedButtons ?? []).map(
+          (button) => (button?.quickReplyButton ?? button?.urlButton ?? button?.callButton)?.displayText,
+        ),
+      )
+    );
   }
 
-  /**
-   * The text of an interactive node (a message with buttons, or a Cloud API template): header, body and footer, then
-   * the buttons under a rule, as WhatsApp draws them. It is in WhatsApp's format; toChatwootMarkdown() converts it.
-   */
-  private getInteractiveText(node: any): string | undefined {
+  /** The text of an interactive node: a message with buttons, or a Cloud API template. */
+  private getInteractiveText(node: proto.Message.IInteractiveMessage): string | undefined {
     if (!node) {
       return undefined;
     }
 
-    const parts: string[] = [];
-    const title = node.header?.title ?? node.header?.text;
-    if (title) parts.push(`*${title}*`);
-    if (node.body?.text) parts.push(node.body.text);
-    if (node.footer?.text) parts.push(`_${node.footer.text}_`);
-
-    const buttons: string[] = [];
-    for (const button of node.nativeFlowMessage?.buttons ?? []) {
-      let label = button?.name;
+    const labels = (node.nativeFlowMessage?.buttons ?? []).map((button) => {
       try {
         const params = JSON.parse(button?.buttonParamsJson ?? '{}');
-        label = params.display_text ?? params.title ?? label;
+        return params.display_text ?? params.title ?? button?.name;
       } catch {
-        // not JSON: keep the button's name
+        return button?.name; // not JSON: the button's name
       }
-      if (label) buttons.push(`↩ *${label}*`);
+    });
+
+    return this.layOutWithButtons(node.header?.title, node.body?.text, node.footer?.text, labels);
+  }
+
+  /** The text of a classic buttons message: its text header, content and footer, and its buttons. */
+  private getButtonsMessageText(buttonsMessage: proto.Message.IButtonsMessage): string | undefined {
+    if (!buttonsMessage) {
+      return undefined;
     }
 
+    return this.layOutWithButtons(
+      buttonsMessage.text,
+      buttonsMessage.contentText,
+      buttonsMessage.footerText,
+      (buttonsMessage.buttons ?? []).map((button) => button?.buttonText?.displayText),
+    );
+  }
+
+  /**
+   * A message with buttons as WhatsApp draws it: header (bold), body, footer (italic), then the buttons under a rule.
+   * It is in WhatsApp's format; toChatwootMarkdown() converts it.
+   */
+  private layOutWithButtons(header: string, body: string, footer: string, labels: string[]): string | undefined {
+    const parts: string[] = [];
+    if (header) parts.push(`*${header}*`);
+    if (body) parts.push(body);
+    if (footer) parts.push(`_${footer}_`);
+
+    const buttons = labels.filter(Boolean).map((label) => `↩ *${label}*`);
     const text = parts.join('\n\n');
     const options = buttons.length ? `${text ? '\n\n' : ''}---\n${buttons.join('\n')}` : '';
 
@@ -2193,7 +2220,9 @@ export class ChatwootService {
   }
 
   /** The user's reply to a native-flow button: the label of the chosen option. */
-  private getInteractiveResponseText(interactiveResponseMessage: any): string | undefined {
+  private getInteractiveResponseText(
+    interactiveResponseMessage: proto.Message.IInteractiveResponseMessage,
+  ): string | undefined {
     if (!interactiveResponseMessage) {
       return undefined;
     }

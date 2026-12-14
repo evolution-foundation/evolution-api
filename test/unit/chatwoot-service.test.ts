@@ -447,4 +447,56 @@ describe('ChatwootService.eventWhatsapp, templates, buttons and button replies',
   ])('shows the reply to a button (%#)', async (message, messageType) => {
     expect(await contentFor(message, messageType)).toBe('Confirm');
   });
+
+  it('shows the id of a reply to a template button that has no label', async () => {
+    const content = await contentFor(
+      { templateButtonReplyMessage: { selectedId: 'yes' } },
+      'templateButtonReplyMessage',
+    );
+
+    expect(content).toBe('yes');
+  });
+
+  // The same prompt in the classic forms Baileys delivers: a hydrated template and a buttons message.
+  const laidOut = '**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**';
+
+  it('shows a classic template with its title, footer and buttons', async () => {
+    const hydratedTemplate = {
+      hydratedTitleText: 'Appointment',
+      hydratedContentText: 'Tomorrow at 10',
+      hydratedFooterText: 'Reply below',
+      hydratedButtons: [
+        { index: 0, quickReplyButton: { displayText: 'Confirm', id: 'yes' } },
+        { index: 1, urlButton: { displayText: 'Open site', url: 'https://example.com' } },
+      ],
+    };
+
+    expect(await contentFor({ templateMessage: { hydratedTemplate } }, 'templateMessage')).toBe(laidOut);
+  });
+
+  it('shows a classic buttons message with its header, footer and buttons', async () => {
+    const buttonsMessage = {
+      text: 'Appointment',
+      contentText: 'Tomorrow at 10',
+      footerText: 'Reply below',
+      buttons: [
+        { buttonId: 'yes', buttonText: { displayText: 'Confirm' } },
+        { buttonId: 'site', buttonText: { displayText: 'Open site' } },
+      ],
+    };
+
+    expect(await contentFor({ buttonsMessage }, 'buttonsMessage')).toBe(laidOut);
+  });
+
+  it('keeps the title of a classic template in the history import', () => {
+    const { service } = buildService();
+    const hydratedTemplate = { hydratedTitleText: 'Appointment', hydratedContentText: 'Tomorrow at 10' };
+
+    const content = chatwootImport.getContentMessage(service, {
+      key: { id: 'OLD-1', remoteJid: phoneJid, fromMe: true },
+      message: { templateMessage: { hydratedTemplate } },
+    } as any);
+
+    expect(content).toBe('*Appointment*\n\nTomorrow at 10');
+  });
 });
