@@ -157,6 +157,22 @@ describe('BusinessStartupService.buttonMessage, link buttons', () => {
     );
   });
 
+  it.each([
+    ['without a display text', undefined],
+    ['with a display text longer than 20 characters', 'Track your order right now'],
+  ])('rejects a url button %s before calling Meta', async (_case, displayText) => {
+    const service = fakeService();
+
+    await expect(
+      service.buttonMessage({
+        number,
+        title: 'Your order',
+        buttons: [{ type: 'url', displayText, url: 'https://example.com/order/42' }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(service.post).not.toHaveBeenCalled();
+  });
+
   it('keeps reply buttons as an interactive button message', async () => {
     const service = fakeService();
 
