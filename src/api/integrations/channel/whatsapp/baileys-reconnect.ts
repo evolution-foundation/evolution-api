@@ -44,3 +44,46 @@ export function isLogoutStreamError(node: { attrs?: { code?: string | number }; 
   const children = Array.isArray(node?.content) ? node.content : [];
   return children.some((child) => child?.tag === 'conflict' && child?.attrs?.type !== 'replaced');
 }
+
+export type ReconnectLimits = {
+  /** Reconnects allowed since the connection last opened; 0 means no limit. */
+  MAX_ATTEMPTS: number;
+  /** Drops within CIRCUIT_WINDOW_MS that stop automatic reconnects; 0 turns the circuit off. */
+  CIRCUIT_MAX_DROPS: number;
+  CIRCUIT_WINDOW_MS: number;
+  /** A connection open at least this long forgets the earlier drops. */
+  STABLE_MS: number;
+};
+
+export class ReconnectCircuit {
+  private drops: number[] = [];
+  private openedAt?: number;
+
+  constructor(
+    private readonly limits: ReconnectLimits,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  opened() {
+    this.openedAt = this.now();
+  }
+
+  /** Records a drop and tells whether to reconnect; `attempt` counts from 1 since the last open. */
+  allow(attempt: number): 'retry' | 'attemptLimit' | 'circuitOpen' {
+    const now = this.now();
+    if (this.openedAt !== undefined && now - this.openedAt >= this.limits.STABLE_MS) {
+      this.drops = [];
+    }
+    this.openedAt = undefined;
+
+    if (this.limits.CIRCUIT_MAX_DROPS > 0) {
+      this.drops = this.drops.filter((drop) => now - drop < this.limits.CIRCUIT_WINDOW_MS);
+      this.drops.push(now);
+      if (this.drops.length >= this.limits.CIRCUIT_MAX_DROPS) return 'circuitOpen';
+    }
+
+    if (this.limits.MAX_ATTEMPTS > 0 && attempt > this.limits.MAX_ATTEMPTS) return 'attemptLimit';
+
+    return 'retry';
+  }
+}
