@@ -320,11 +320,14 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.messageProcessor.onDestroy();
 
-    if (this.client) {
-      await this.removeLinkedDevice();
+    // The socket being logged out: waiting for WhatsApp below must not end up logging out another one.
+    const client = this.client;
+
+    if (client) {
+      await this.removeLinkedDevice(client);
 
       try {
-        await this.client.logout('Log out instance: ' + this.instanceName);
+        await client.logout('Log out instance: ' + this.instanceName);
       } catch (error) {
         // Downgraded to warn: logout failures here are recoverable — the
         // credential cleanup below still runs and the DB row is forced to 'close'.
@@ -335,8 +338,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
       // Improved socket cleanup.
       try {
-        this.client.ws?.close();
-        this.client.end(new Error('Instance logout'));
+        client.ws?.close();
+        client.end(new Error('Instance logout'));
       } catch {
         // ignore — ws may already be closed
       }
@@ -358,14 +361,14 @@ export class BaileysStartupService extends ChannelStartupService {
    * devices, and once the credentials are cleared there is nothing left here to remove it with.
    * A rejection is expected too: WhatsApp may close the connection as soon as the device is gone.
    */
-  private async removeLinkedDevice() {
-    const jid = this.client.user?.id;
+  private async removeLinkedDevice(client: WASocket) {
+    const jid = client.user?.id;
     if (!jid || this.stateConnection?.state !== 'open') {
       return;
     }
 
     try {
-      await this.client.query(
+      await client.query(
         {
           tag: 'iq',
           attrs: { to: S_WHATSAPP_NET, type: 'set', xmlns: 'md' },

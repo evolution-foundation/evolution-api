@@ -446,21 +446,22 @@ describe('BaileysStartupService contract', () => {
       await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
     };
 
+    // WhatsApp's answer to remove-companion-device, held until the test releases it.
+    const pendingRemoval = (target: any) => {
+      let confirm!: () => void;
+      target.query = vi.fn(
+        () => new Promise((resolve) => (confirm = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+      return () => confirm();
+    };
+
     it('waits for WhatsApp to confirm the removal of the linked device before logging out and closing the socket', async () => {
       await open();
-      const steps: string[] = [];
-      socket.query = vi.fn(async () => {
-        steps.push('removal confirmed');
-        return { tag: 'iq', attrs: { type: 'result' } };
-      });
-      socket.logout = vi.fn(async () => {
-        steps.push('logout');
-      });
-      socket.end = vi.fn(() => {
-        steps.push('end');
-      });
+      const confirm = pendingRemoval(socket);
 
-      await service.logoutInstance();
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
 
       expect(socket.query).toHaveBeenCalledWith(
         {
@@ -470,7 +471,32 @@ describe('BaileysStartupService contract', () => {
         },
         expect.any(Number),
       );
-      expect(steps).toEqual(['removal confirmed', 'logout', 'end']);
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirm();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+    });
+
+    it('logs out the socket it started with, even if another one was created while waiting for WhatsApp', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+      const loggedOut = socket;
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(loggedOut.query).toHaveBeenCalled());
+      const next = fakeSocket();
+      socketRef.current = next;
+      await service.connectToWhatsapp();
+      confirm();
+      await loggingOut;
+
+      expect(loggedOut.logout).toHaveBeenCalledTimes(1);
+      expect(next.logout).not.toHaveBeenCalled();
+      expect(next.end).not.toHaveBeenCalled();
     });
 
     it('still logs out and clears the session when WhatsApp does not answer the removal', async () => {
