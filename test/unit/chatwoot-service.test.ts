@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
 
@@ -250,5 +251,70 @@ describe('ChatwootService.markMessageAsFailed', () => {
     service.pgClient = undefined;
 
     await expect(service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR' })).resolves.toBeUndefined();
+  });
+});
+
+describe('ChatwootService.eventWhatsapp for a message from a WhatsApp ad', () => {
+  const externalAdReply = {
+    title: 'Promo de verão',
+    body: 'Desconto na primeira compra',
+    thumbnailUrl: 'https://cdn.example.com/ad.jpg',
+    sourceUrl: 'https://fb.me/ad',
+    sourceId: '120200000000000',
+    sourceType: 'ad',
+  };
+  const adMessage = {
+    key: { id: 'AD-1', remoteJid: phoneJid, fromMe: false },
+    pushName: 'Maria',
+    message: { extendedTextMessage: { text: 'Quero saber mais', contextInfo: { externalAdReply } } },
+    contextInfo: { externalAdReply },
+    messageType: 'extendedTextMessage',
+  };
+  const referral = {
+    source_id: externalAdReply.sourceId,
+    source_type: 'ad',
+    source_url: externalAdReply.sourceUrl,
+    headline: externalAdReply.title,
+    body: externalAdReply.body,
+    image_url: externalAdReply.thumbnailUrl,
+  };
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function adService() {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+    const sendData = vi.spyOn(service, 'sendData').mockResolvedValue({ id: 2 });
+    return { service, createMessage, sendData };
+  }
+
+  it('still delivers the message, with the ad referral, when the thumbnail cannot be downloaded', async () => {
+    const { service, createMessage } = adService();
+    vi.spyOn(axios, 'get').mockRejectedValue(new Error('403 Forbidden'));
+
+    await service.eventWhatsapp('messages.upsert', instance, adMessage);
+
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    const args = createMessage.mock.calls[0];
+    expect(args[2]).toContain('Quero saber mais');
+    expect(args[2]).toContain(externalAdReply.sourceUrl);
+    expect(args[9]).toEqual(referral);
+  });
+
+  it('sends the thumbnail as it came, with the ad referral, when it cannot be resized', async () => {
+    const { service, sendData } = adService();
+    vi.spyOn(axios, 'get').mockResolvedValue({
+      data: Buffer.from('not an image'),
+      headers: { 'content-type': 'image/jpeg' },
+    });
+
+    await service.eventWhatsapp('messages.upsert', instance, adMessage);
+
+    expect(sendData).toHaveBeenCalledTimes(1);
+    const args = sendData.mock.calls[0];
+    expect(args[2]).toMatch(/\.jpe?g$/);
+    expect(args[9]).toEqual(referral);
   });
 });
