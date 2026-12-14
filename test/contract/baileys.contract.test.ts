@@ -369,6 +369,32 @@ describe('BaileysStartupService contract', () => {
     expect(prismaRef.current.instance.updateMany).not.toHaveBeenCalled();
   });
 
+  it('writes profile names sent back to back in the order WhatsApp sent them', async () => {
+    let stored = 'Old Name';
+    let writes = 0;
+    let releaseFirstWrite: () => void = () => undefined;
+    // The first write is slow and the second fast: unless the second waits for the first, it lands first.
+    prismaRef.current.instance.updateMany = vi.fn(({ data }: any) => {
+      writes += 1;
+      const apply = () => {
+        stored = data.profileName;
+        return { count: 1 };
+      };
+      return writes === 1
+        ? new Promise((resolve) => (releaseFirstWrite = () => resolve(apply())))
+        : Promise.resolve(apply());
+    });
+
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'First Name' } } });
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'Second Name' } } });
+    await vi.waitFor(() => expect(writes).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseFirstWrite();
+    await service.eventProcessingQueue;
+
+    expect(stored).toBe('Second Name');
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {

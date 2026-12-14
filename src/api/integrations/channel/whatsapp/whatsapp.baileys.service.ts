@@ -2254,10 +2254,12 @@ export class BaileysStartupService extends ChannelStartupService {
               this.instance.authState.saveCreds();
 
               // The profile name reached the instance only when it connected, so a name changed on the phone stayed
-              // old in fetchInstances until the next reconnection. Save it as soon as WhatsApp sends it.
+              // old in fetchInstances until the next reconnection. Save it as soon as WhatsApp sends it. Awaited:
+              // names sent back to back (Baileys emits one per own message whose pushName differs) are then written
+              // in the order WhatsApp sent them.
               const newName = events['creds.update']?.me?.name;
               if (newName) {
-                this.prismaRepository.instance
+                await this.prismaRepository.instance
                   .updateMany({
                     where: { id: this.instanceId, OR: [{ profileName: null }, { profileName: { not: newName } }] },
                     data: { profileName: newName },
