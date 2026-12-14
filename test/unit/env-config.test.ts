@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { CacheConf, ConfigService, HttpServer } from '@config/env.config';
+import { CacheConf, ConfigService, HttpServer, WaBusiness } from '@config/env.config';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -37,6 +37,24 @@ describe('SERVER.KEEPALIVE_TIMEOUT', () => {
     for (const value of ['0', '-1', 'abc', '']) {
       vi.stubEnv('SERVER_KEEPALIVE_TIMEOUT', value);
       expect(keepAlive()).toBe(95000);
+    }
+  });
+});
+
+describe('WA_BUSINESS.NUMBER_CHECK_MINUTES', () => {
+  const minutes = () => new ConfigService().get<WaBusiness>('WA_BUSINESS').NUMBER_CHECK_MINUTES;
+
+  it('is off unless WA_BUSINESS_NUMBER_CHECK_MINUTES is set', () => {
+    vi.stubEnv('WA_BUSINESS_NUMBER_CHECK_MINUTES', undefined);
+    expect(minutes()).toBe(0);
+  });
+
+  it('reads WA_BUSINESS_NUMBER_CHECK_MINUTES, and takes a negative or non-numeric value as off', () => {
+    vi.stubEnv('WA_BUSINESS_NUMBER_CHECK_MINUTES', '30');
+    expect(minutes()).toBe(30);
+    for (const value of ['-5', 'abc', '']) {
+      vi.stubEnv('WA_BUSINESS_NUMBER_CHECK_MINUTES', value);
+      expect(minutes()).toBe(0);
     }
   });
 });

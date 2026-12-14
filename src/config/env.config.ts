@@ -196,6 +196,7 @@ export type WaBusiness = {
   URL: string;
   VERSION: string;
   LANGUAGE: string;
+  NUMBER_CHECK_MINUTES: number;
 };
 
 export type EvolutionHub = {
@@ -767,6 +768,7 @@ export class ConfigService {
         URL: process.env.WA_BUSINESS_URL || 'https://graph.facebook.com',
         VERSION: process.env.WA_BUSINESS_VERSION || 'v18.0',
         LANGUAGE: process.env.WA_BUSINESS_LANGUAGE || 'en',
+        NUMBER_CHECK_MINUTES: Math.max(Number.parseInt(process.env.WA_BUSINESS_NUMBER_CHECK_MINUTES) || 0, 0),
       },
       EVOLUTION_HUB: {
         URL: process.env.EVOLUTION_HUB_URL || 'https://api.evohub.ai',

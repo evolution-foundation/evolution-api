@@ -16,10 +16,16 @@ describe('MetaController.receiveWebhook', () => {
   });
 
   const build = () => {
-    const prisma: any = { instance: { findFirst: vi.fn(async () => null) }, template: { findFirst: vi.fn() } };
+    const prisma: any = {
+      instance: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
+      template: { findFirst: vi.fn() },
+    };
     const connectToWhatsapp = vi.fn(async () => undefined);
-    const controller = new MetaController(prisma, { waInstances: { cloud: { connectToWhatsapp } } } as any);
-    return { controller, prisma, connectToWhatsapp };
+    const checkNumberStatus = vi.fn(async () => ({ state: 'close' }));
+    const controller = new MetaController(prisma, {
+      waInstances: { cloud: { connectToWhatsapp, checkNumberStatus } },
+    } as any);
+    return { controller, prisma, connectToWhatsapp, checkNumberStatus };
   };
 
   // An account webhook, as Meta sends it for the WABA: no `metadata`, so no phone_number_id.
@@ -76,5 +82,32 @@ describe('MetaController.receiveWebhook', () => {
     await vi.waitFor(() => expect(connectToWhatsapp).toHaveBeenCalledWith(messages));
 
     expect(prisma.instance.findFirst).toHaveBeenCalledWith({ where: { number: '123456789012345' } });
+  });
+
+  it('asks Meta again about the numbers of the account after an account webhook', async () => {
+    process.on('unhandledRejection', onUnhandled);
+    const { controller, prisma, checkNumberStatus } = build();
+    prisma.instance.findMany = vi.fn(async () => [{ name: 'cloud' }]);
+
+    await controller.receiveWebhook(accountUpdate);
+    await vi.waitFor(() => expect(checkNumberStatus).toHaveBeenCalledTimes(1));
+
+    expect(prisma.instance.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { businessId: '102290129340398', integration: 'WHATSAPP-BUSINESS' } }),
+    );
+    expect(unhandled).toEqual([]);
+  });
+
+  it('checks nothing after a webhook without a phone number that says nothing about the account', async () => {
+    const { controller, prisma, checkNumberStatus } = build();
+    prisma.instance.findMany = vi.fn(async () => [{ name: 'cloud' }]);
+    const templateUpdate = structuredClone(accountUpdate);
+    templateUpdate.entry[0].changes[0].field = 'message_template_quality_update';
+
+    await controller.receiveWebhook(templateUpdate);
+    await flush();
+
+    expect(prisma.instance.findMany).not.toHaveBeenCalled();
+    expect(checkNumberStatus).not.toHaveBeenCalled();
   });
 });

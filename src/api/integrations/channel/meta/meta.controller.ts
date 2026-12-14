@@ -1,5 +1,6 @@
 import { PrismaRepository } from '@api/repository/repository.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
+import { Integration } from '@api/types/wa.types';
 import { Logger } from '@config/logger.config';
 import axios from 'axios';
 
@@ -13,6 +14,41 @@ export class MetaController extends ChannelController implements ChannelControll
   }
 
   integrationEnabled: boolean;
+
+  // Account webhooks that can mean Meta changed what a number may do: disabled, restricted, banned, flagged...
+  private static readonly ACCOUNT_FIELDS = new Set([
+    'account_update',
+    'account_alerts',
+    'account_review_update',
+    'phone_number_quality_update',
+  ]);
+
+  /**
+   * After one of those webhooks, ask Meta about the Cloud API numbers of that WhatsApp Business Account now, instead of
+   * at the next check. checkNumberStatus() asks Meta at most once a minute per number, which also bounds what a forged
+   * webhook can cause, since this endpoint does not verify Meta's signature.
+   */
+  private async checkAccountNumbers(businessId: string, field: string) {
+    if (!businessId || !MetaController.ACCOUNT_FIELDS.has(field)) {
+      return;
+    }
+
+    try {
+      const instances = await this.prismaRepository.instance.findMany({
+        where: { businessId: String(businessId), integration: Integration.WHATSAPP_BUSINESS },
+        select: { name: true },
+      });
+
+      for (const { name } of instances) {
+        const instance = this.waMonitor.waInstances[name];
+        if (typeof instance?.checkNumberStatus === 'function') {
+          await instance.checkNumberStatus();
+        }
+      }
+    } catch (error) {
+      this.logger.warn(`Could not check the numbers of account ${businessId} after ${field}: ${error}`);
+    }
+  }
 
   public async receiveWebhook(data: any) {
     if (data.object === 'whatsapp_business_account') {
@@ -45,7 +81,8 @@ export class MetaController extends ChannelController implements ChannelControll
 
         if (!numberId) {
           if (change?.field && change.field !== 'messages') {
-            this.logger.verbose(`WebhookService -> receiveWebhookMeta -> ${change.field} has no phone number, ignored`);
+            this.logger.verbose(`WebhookService -> receiveWebhookMeta -> ${change.field} has no phone number`);
+            await this.checkAccountNumbers(entry?.id, change.field);
             return {
               status: 'success',
             };

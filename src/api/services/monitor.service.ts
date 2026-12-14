@@ -3,7 +3,15 @@ import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { channelController } from '@api/server.module';
 import { Events, Integration } from '@api/types/wa.types';
-import { CacheConf, Chatwoot, ConfigService, Database, DelInstance, ProviderSession } from '@config/env.config';
+import {
+  CacheConf,
+  Chatwoot,
+  ConfigService,
+  Database,
+  DelInstance,
+  ProviderSession,
+  WaBusiness,
+} from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { INSTANCE_DIR, STORE_DIR } from '@config/path.config';
 import { NotFoundException } from '@exceptions';
@@ -26,6 +34,7 @@ export class WAMonitoringService {
   ) {
     this.removeInstance();
     this.noConnection();
+    this.scheduleNumberChecks();
 
     Object.assign(this.db, configService.get<Database>('DATABASE'));
     Object.assign(this.redis, configService.get<CacheConf>('CACHE'));
@@ -41,6 +50,41 @@ export class WAMonitoringService {
   private readonly delInstanceTimeouts: Record<string, NodeJS.Timeout> = {};
 
   private readonly providerSession: ProviderSession;
+
+  private numberChecksRunning = false;
+
+  /**
+   * A Cloud API number has no socket to tell Evolution when it stops working: its state is what Meta says about it
+   * (checkNumberStatus). With WA_BUSINESS_NUMBER_CHECK_MINUTES set, every Cloud API instance is checked that often, so
+   * connectionStatus and the connection.update webhook follow Meta even when nothing asks for connectionState.
+   */
+  private scheduleNumberChecks() {
+    const minutes = this.configService.get<WaBusiness>('WA_BUSINESS')?.NUMBER_CHECK_MINUTES;
+    if (!(minutes > 0)) {
+      return;
+    }
+
+    setInterval(() => this.checkCloudApiNumbers(), minutes * 60_000).unref();
+  }
+
+  /** One instance at a time, so a server with many numbers does not send Meta a burst of requests. */
+  public async checkCloudApiNumbers() {
+    if (this.numberChecksRunning) {
+      return;
+    }
+    this.numberChecksRunning = true;
+
+    try {
+      for (const [name, instance] of Object.entries(this.waInstances)) {
+        if (typeof instance?.checkNumberStatus !== 'function') {
+          continue;
+        }
+        await instance.checkNumberStatus().catch((error) => this.logger.warn(`Meta check of ${name} failed: ${error}`));
+      }
+    } finally {
+      this.numberChecksRunning = false;
+    }
+  }
 
   public delInstanceTime(instance: string) {
     const time = this.configService.get<DelInstance>('DEL_INSTANCE');
