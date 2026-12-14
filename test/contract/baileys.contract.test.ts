@@ -271,6 +271,22 @@ describe('BaileysStartupService contract', () => {
       expect(service.isPairing()).toBe(false);
     });
 
+    it('still reports the closed instance when the database cannot store it, and rejects', async () => {
+      prismaRef.current.instance.update.mockRejectedValueOnce(new Error('database unavailable'));
+      emitMock.mockClear();
+
+      await expect(service.stopPairing()).rejects.toThrow('database unavailable');
+
+      await vi.waitFor(() =>
+        expect(emitMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: 'connection.update',
+            data: expect.objectContaining({ instance: 'contract-inst', state: 'close' }),
+          }),
+        ),
+      );
+    });
+
     it('drops a QR code that was being processed when the pairing was stopped', async () => {
       service.phoneNumber = ['5511', '999999999'].join('');
       emitMock.mockClear();
