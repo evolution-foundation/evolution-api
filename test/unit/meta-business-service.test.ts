@@ -132,3 +132,48 @@ describe('BusinessStartupService.audioWhatsapp', () => {
     expect(media.mimetype).toBe('audio/mpeg');
   });
 });
+
+describe('BusinessStartupService.buttonMessage, link buttons', () => {
+  it('sends a url button as an interactive cta_url message', async () => {
+    const service = fakeService();
+    const url = 'https://example.com/order/42';
+
+    await service.buttonMessage({
+      number,
+      title: 'Your order',
+      buttons: [{ type: 'url', displayText: 'Track order', url }],
+    });
+
+    expect(service.post).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'interactive',
+        interactive: {
+          type: 'cta_url',
+          body: { text: 'Your order' },
+          action: { name: 'cta_url', parameters: { display_text: 'Track order', url } },
+        },
+      }),
+      'messages',
+    );
+  });
+
+  it('keeps reply buttons as an interactive button message', async () => {
+    const service = fakeService();
+
+    await service.buttonMessage({
+      number,
+      title: 'Pick one',
+      buttons: [
+        { type: 'reply', displayText: 'Yes', id: 'yes' },
+        { type: 'reply', displayText: 'No', id: 'no' },
+      ],
+    });
+
+    const [content] = service.post.mock.calls[0];
+    expect(content.interactive.type).toBe('button');
+    expect(content.interactive.action.buttons).toEqual([
+      { type: 'reply', reply: { title: 'Yes', id: 'yes' } },
+      { type: 'reply', reply: { title: 'No', id: 'no' } },
+    ]);
+  });
+});
