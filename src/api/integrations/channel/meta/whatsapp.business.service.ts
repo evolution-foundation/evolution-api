@@ -134,8 +134,9 @@ export class BusinessStartupService extends ChannelStartupService {
     const remoteId = this.resolveRemoteId(normalizedContent);
 
     try {
-      // Awaited: right after a restart the settings are not in memory yet, and the message would skip Chatwoot.
-      await this.loadChatwoot();
+      // Awaited: right after a restart the settings are not in memory yet, and the message would skip Chatwoot. A failed
+      // read is logged and does not stop the message from being handled.
+      await this.loadChatwoot().catch((error) => this.logger.warn(`Could not load the Chatwoot settings: ${error}`));
 
       await this.eventHandler(normalizedContent);
 

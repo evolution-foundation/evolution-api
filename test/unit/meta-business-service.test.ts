@@ -112,6 +112,21 @@ describe('BusinessStartupService.audioWhatsapp', () => {
 });
 
 describe('BusinessStartupService, Chatwoot settings before the first message', () => {
+  const webhook = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+              messages: [{ from: number, id: 'wamid.in', timestamp: '1700000000', type: 'text', text: { body: 'hi' } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
   const withChatwoot = () => {
     const service = fakeService();
     service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
@@ -149,22 +164,6 @@ describe('BusinessStartupService, Chatwoot settings before the first message', (
         }),
     );
     service.eventHandler = vi.fn(async () => undefined);
-    const webhook = {
-      entry: [
-        {
-          changes: [
-            {
-              value: {
-                metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
-                messages: [
-                  { from: number, id: 'wamid.in', timestamp: '1700000000', type: 'text', text: { body: 'hi' } },
-                ],
-              },
-            },
-          ],
-        },
-      ],
-    };
 
     const handling = service.connectToWhatsapp(webhook);
     await new Promise((resolve) => setImmediate(resolve));
@@ -172,6 +171,18 @@ describe('BusinessStartupService, Chatwoot settings before the first message', (
 
     loaded();
     await handling;
+    expect(service.eventHandler).toHaveBeenCalled();
+  });
+
+  it('still handles a webhook when the Chatwoot settings cannot be read', async () => {
+    const service = withChatwoot();
+    service.loadChatwoot = vi.fn(async () => {
+      throw new Error('database unavailable');
+    });
+    service.eventHandler = vi.fn(async () => undefined);
+
+    await service.connectToWhatsapp(webhook);
+
     expect(service.eventHandler).toHaveBeenCalled();
   });
 });
