@@ -465,11 +465,12 @@ export class BaileysStartupService extends ChannelStartupService {
       // already closed
     }
 
+    // Through the queue of status writes, as the latest one: the writes the stopped pairing still has queued are
+    // dropped, and a newer connection's own writes supersede this one.
+    const write = this.persistConnectionStatus('close', ++this.connectionEventOrder);
+
     try {
-      await this.prismaRepository.instance.update({
-        where: { id: this.instanceId },
-        data: { connectionStatus: 'close' },
-      });
+      await write;
     } finally {
       // The socket is already ended: report it even if the database could not store it (the error still reaches
       // the caller).

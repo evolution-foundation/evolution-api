@@ -346,6 +346,28 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).not.toHaveBeenCalled();
     });
 
+    it('leaves the instance closed when a connecting write of the pairing was still on its way', async () => {
+      const { instance } = prismaRef.current;
+      let readRow: (row: unknown) => void = () => undefined;
+      // The status write of the next QR code reads the row only after the pairing has stopped.
+      instance.findUnique.mockImplementationOnce(() => new Promise((resolve) => (readRow = resolve)));
+      const readsBefore = instance.findUnique.mock.calls.length;
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+      await vi.waitFor(() => expect(instance.findUnique.mock.calls.length).toBeGreaterThan(readsBefore), {
+        timeout: 3000,
+      });
+
+      const writesBefore = instance.update.mock.calls.length;
+      const stopping = service.stopPairing();
+      readRow({ connectionStatus: 'close' });
+      await stopping;
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Only the close is written once the pairing stops: the queued connecting write is dropped, not overwritten.
+      const written = instance.update.mock.calls.slice(writesBefore).map(([{ data }]) => data.connectionStatus);
+      expect(written).toEqual(['close']);
+    });
+
     it('is not a pairing once the device is paired', () => {
       service.instance.authState.state.creds.account = { details: 'paired' };
 
