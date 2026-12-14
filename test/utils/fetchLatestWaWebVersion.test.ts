@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test } from 'vitest';
 
 import { createWaWebVersionResolver } from '../../src/utils/waWebVersionResolver';
 
@@ -200,13 +200,28 @@ test('the secondary lookup precedes retained data and its cache is consulted aft
   assert.equal((await resolve({})).source, 'cache');
   primaryWorks = false;
   advance(3_600_000);
-  assert.deepEqual(await resolve({}), { version: secondaryVersion, isLatest: false, source: 'fallback', error: rateLimit });
+  assert.deepEqual(await resolve({}), {
+    version: secondaryVersion,
+    isLatest: false,
+    source: 'fallback',
+    error: rateLimit,
+  });
   assert.equal(logs[logs.length - 1], 'Web version: 2.3000.23456 (source=fallback)');
   advance(3_599_999);
-  assert.deepEqual(await resolve({}), { version: secondaryVersion, isLatest: false, source: 'cache', error: rateLimit });
+  assert.deepEqual(await resolve({}), {
+    version: secondaryVersion,
+    isLatest: false,
+    source: 'cache',
+    error: rateLimit,
+  });
   secondaryWorks = false;
   advance(1);
-  assert.deepEqual(await resolve({}), { version: secondaryVersion, isLatest: false, source: 'last_good', error: rateLimit });
+  assert.deepEqual(await resolve({}), {
+    version: secondaryVersion,
+    isLatest: false,
+    source: 'last_good',
+    error: rateLimit,
+  });
   assert.deepEqual(calls, ['primary', 'primary', 'secondary', 'primary', 'primary', 'secondary']);
 });
 
