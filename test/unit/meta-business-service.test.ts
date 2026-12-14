@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 // The channel services and server.module import each other; the module is not needed here.
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
+vi.mock('@api/integrations/storage/s3/libs/minio.server', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  uploadFile: vi.fn(async () => undefined),
+  getObjectUrl: vi.fn(async () => 'https://s3.example/media.jpg'),
+}));
 
 import { BusinessStartupService } from '@api/integrations/channel/meta/whatsapp.business.service';
 import { Events } from '@api/types/wa.types';
@@ -119,8 +124,8 @@ describe('BusinessStartupService, a message from a click-to-WhatsApp ad', () => 
     headline: 'Free check-up',
     body: 'Book this week',
     media_type: 'image',
-    image_url: 'https://scontent.example/ad.jpg',
-    thumbnail_url: 'https://scontent.example/ad-thumb.jpg',
+    image_url: 'https://scontent.xx.fbcdn.net/v/t45.1600-4/ad.jpg',
+    thumbnail_url: 'https://scontent.xx.fbcdn.net/v/t45.1600-4/ad-thumb.jpg',
     ctwa_clid: 'ARAkLkA8rmlFeiCktEJQ',
     welcome_message: { text: 'Hi! How can we help?' },
   };
@@ -153,8 +158,8 @@ describe('BusinessStartupService, a message from a click-to-WhatsApp ad', () => 
     expect(message.contextInfo.externalAdReply).toEqual({
       title: 'Free check-up',
       body: 'Book this week',
-      thumbnailUrl: 'https://scontent.example/ad-thumb.jpg',
-      mediaUrl: 'https://scontent.example/ad.jpg',
+      thumbnailUrl: 'https://scontent.xx.fbcdn.net/v/t45.1600-4/ad-thumb.jpg',
+      mediaUrl: 'https://scontent.xx.fbcdn.net/v/t45.1600-4/ad.jpg',
       mediaType: 'image',
       sourceUrl: 'https://fb.me/ad',
       sourceId: '120000000000001',
@@ -175,5 +180,67 @@ describe('BusinessStartupService, a message from a click-to-WhatsApp ad', () => 
     const message = await receive({});
 
     expect(message.contextInfo?.externalAdReply).toBeUndefined();
+  });
+
+  it("drops media URLs that are not https on Meta's hosts, so the server never requests them", async () => {
+    const message = await receive({
+      referral: {
+        ...referral,
+        thumbnail_url: 'http://169.254.169.254/latest/meta-data/',
+        image_url: 'https://fbcdn.net.attacker.example/ad.jpg',
+        video_url: 'http://video.xx.fbcdn.net/ad.mp4',
+      },
+    });
+
+    expect(message.contextInfo.externalAdReply).toEqual(
+      expect.objectContaining({ thumbnailUrl: '', mediaUrl: '', sourceId: '120000000000001', title: 'Free check-up' }),
+    );
+  });
+
+  it('saves the ad with a media message that S3 stores', async () => {
+    const service = fakeService();
+    let saved: any;
+    service.prismaRepository.contact = {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+      updateMany: vi.fn(),
+    };
+    // A copy at the moment it is saved: the message object changes afterwards.
+    service.prismaRepository.message.create = vi.fn(async ({ data }) => {
+      saved = JSON.parse(JSON.stringify(data));
+      return { id: 'db-ad' };
+    });
+    service.prismaRepository.media = { create: vi.fn() };
+    service.localSettings = {};
+    service.localWebhook = {};
+    service.configService = {
+      get: (key: string) => (key === 'S3' ? { ENABLE: true, SAVE_VIDEO: true } : {}),
+    };
+    service.fetchMediaFromGraph = vi.fn(async () => ({
+      result: { data: { mime_type: 'image/jpeg' }, headers: {} },
+      buffer: { data: Buffer.from('jpg') },
+    }));
+
+    await service.messageHandle(
+      {
+        metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+        contacts: [{ profile: { name: 'Maria' }, wa_id: number }],
+        messages: [
+          {
+            from: number,
+            id: 'wamid.ad-image',
+            timestamp: '1700000000',
+            type: 'image',
+            image: { id: 'media-1', mime_type: 'image/jpeg' },
+            referral,
+          },
+        ],
+      },
+      { SAVE_DATA: { NEW_MESSAGE: true } },
+      {},
+    );
+
+    expect(service.fetchMediaFromGraph).toHaveBeenCalled();
+    expect(saved?.contextInfo?.externalAdReply?.sourceId).toBe('120000000000001');
   });
 });

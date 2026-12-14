@@ -317,6 +317,50 @@ export class BusinessStartupService extends ChannelStartupService {
     return content;
   }
 
+  /** The hosts Meta serves an ad's media from (e.g. `scontent.xx.fbcdn.net`), and their subdomains. */
+  private static readonly META_MEDIA_HOSTS = [
+    'fbcdn.net',
+    'fbsbx.com',
+    'whatsapp.net',
+    'cdninstagram.com',
+    'facebook.com',
+    'fb.com',
+    'instagram.com',
+  ];
+
+  /**
+   * An ad's media URL, only when it is an https URL on Meta's hosts; otherwise ''. The URL comes in the webhook body,
+   * and the thumbnail is then downloaded for Chatwoot's ad card: a URL elsewhere (a forged webhook pointing at an
+   * internal address, for instance) is dropped, so Evolution never requests it.
+   */
+  private metaMediaUrl(value: unknown): string {
+    if (typeof value !== 'string' || !value) {
+      return '';
+    }
+
+    try {
+      const { protocol, hostname } = new URL(value);
+      const onMetaHost = BusinessStartupService.META_MEDIA_HOSTS.some(
+        (host) => hostname === host || hostname.endsWith(`.${host}`),
+      );
+      if (protocol === 'https:' && onMetaHost) {
+        return value;
+      }
+      this.logger.warn(`Ad media URL dropped, it is not on Meta's hosts: ${protocol}//${hostname}`);
+    } catch {
+      this.logger.warn('Ad media URL dropped, it is not a URL');
+    }
+    return '';
+  }
+
+  /** Puts a click-to-WhatsApp ad referral where the Baileys channel has it: `contextInfo.externalAdReply`. */
+  private addAdReferral(messageRaw: any, referral: any) {
+    const externalAdReply = this.externalAdReplyFrom(referral);
+    if (externalAdReply && messageRaw) {
+      messageRaw.contextInfo = { ...(messageRaw.contextInfo ?? {}), externalAdReply };
+    }
+  }
+
   /** Meta's `referral` with the field names of Baileys' `externalAdReply`; `null` when the message is not from an ad. */
   private externalAdReplyFrom(referral: any) {
     if (!referral || typeof referral !== 'object') {
@@ -326,8 +370,8 @@ export class BusinessStartupService extends ChannelStartupService {
     const ad = {
       title: referral.headline ?? '',
       body: referral.body ?? '',
-      thumbnailUrl: referral.thumbnail_url ?? referral.image_url ?? '',
-      mediaUrl: referral.video_url ?? referral.image_url ?? '',
+      thumbnailUrl: this.metaMediaUrl(referral.thumbnail_url) || this.metaMediaUrl(referral.image_url),
+      mediaUrl: this.metaMediaUrl(referral.video_url) || this.metaMediaUrl(referral.image_url),
       mediaType: referral.media_type ?? '',
       sourceUrl: referral.source_url ?? '',
       sourceId: referral.source_id ?? '',
@@ -563,6 +607,9 @@ export class BusinessStartupService extends ChannelStartupService {
             instanceId: this.instanceId,
           };
 
+          // The S3 block below saves the message: the ad referral has to be in it already.
+          this.addAdReferral(messageRaw, message.referral);
+
           if (this.configService.get<S3>('S3').ENABLE) {
             try {
               const message: any = received;
@@ -791,10 +838,7 @@ export class BusinessStartupService extends ChannelStartupService {
         // A message from a click-to-WhatsApp ad carries Meta's `referral` (the ad, its media, the welcome message and
         // the ctwa_clid). Keep it where the Baileys channel puts the same information, so Chatwoot's ad card, the
         // Manager and webhook consumers read it the same way on both channels.
-        const externalAdReply = this.externalAdReplyFrom(message.referral);
-        if (externalAdReply && messageRaw) {
-          messageRaw.contextInfo = { ...(messageRaw.contextInfo ?? {}), externalAdReply };
-        }
+        this.addAdReferral(messageRaw, message.referral);
 
         if (this.localSettings.readMessages) {
           // await this.client.readMessages([received.key]);
