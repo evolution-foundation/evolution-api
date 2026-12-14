@@ -412,23 +412,20 @@ describe('ChatwootService.createConversation, the WhatsApp username', () => {
   });
 
   it('adds the username to an existing contact named by its id', async () => {
-    const { service } = buildService();
+    const { service, client } = buildService();
     vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({
       id: 5,
       name: lid.split('@')[0],
       identifier: lid,
       custom_attributes: { plan: 'gold' },
     });
-    const updateContact = vi.spyOn(service, 'updateContact').mockResolvedValue({ id: 5 });
 
     await service.createConversation(instance, fromUsernameUser());
 
-    expect(updateContact).toHaveBeenCalledWith(
-      expect.anything(),
-      5,
+    expect(client.contacts.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: '@maria.s',
-        custom_attributes: { whatsapp_username: '@maria.s' },
+        id: 5,
+        data: expect.objectContaining({ name: '@maria.s', custom_attributes: { whatsapp_username: '@maria.s' } }),
       }),
     );
   });
