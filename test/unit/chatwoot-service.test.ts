@@ -435,6 +435,15 @@ describe('ChatwootService.updateMessageStatus', () => {
     expect(patched()).toEqual([]);
   });
 
+  // markMessageAsFailed() marks a WhatsApp (Baileys) ERROR: passing it here too would mark the message twice.
+  it('leaves a WhatsApp ERROR to markMessageAsFailed', async () => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'ERROR');
+
+    expect(patched()).toEqual([]);
+  });
+
   it('waits for a message sent from Chatwoot to be linked to it before giving up', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     try {

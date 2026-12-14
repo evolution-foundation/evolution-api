@@ -55,13 +55,13 @@ export class ChatwootService {
   // Lock polling delay
   private readonly LOCK_POLLING_DELAY_MS = 300; // Delay between lock status checks
 
-  // WhatsApp (Baileys) and Meta (Cloud API) message statuses, as Chatwoot names them. "sent" is left out on purpose.
+  // WhatsApp (Baileys) and Meta (Cloud API) message statuses, as Chatwoot names them. "sent" is left out on purpose,
+  // and so is Baileys' ERROR: markMessageAsFailed() already marks that message as failed.
   private static readonly MESSAGE_STATUSES: Record<string, 'delivered' | 'read' | 'failed'> = {
     DELIVERY_ACK: 'delivered',
     DELIVERED: 'delivered',
     READ: 'read',
     PLAYED: 'read',
-    ERROR: 'failed',
     FAILED: 'failed',
   };
 
@@ -1959,11 +1959,13 @@ export class ChatwootService {
   }
 
   /**
-   * Pass the WhatsApp delivery status of a message on to its Chatwoot copy: delivered, read or failed.
+   * Pass the delivery status of a sent message on to its Chatwoot copy: delivered and read, and for the Cloud API
+   * also failed, with Meta's reason.
    *
    * In an API inbox, which is what this integration uses, Chatwoot shows the ticks of an outgoing message from its
    * `status`, and only the external system can set it (`PATCH .../messages/:id`, API inboxes only). Evolution stored
-   * the statuses from WhatsApp and Meta but never passed them on, so every message stayed "sent" in Chatwoot.
+   * the statuses from WhatsApp and Meta but did not pass them on, so a message stayed "sent" in Chatwoot. A WhatsApp
+   * (Baileys) ERROR is left to markMessageAsFailed().
    *
    * "sent" is not passed: Chatwoot creates the message with it. A status that arrives out of order does no harm,
    * since Chatwoot does not move a message back from read to delivered.
