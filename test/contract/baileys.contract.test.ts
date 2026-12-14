@@ -228,6 +228,18 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  it('closes the previous socket when it connects again', async () => {
+    const previous = socket;
+    socket = fakeSocket();
+    socketRef.current = socket;
+
+    await service.connectToWhatsapp();
+
+    expect(previous.end).toHaveBeenCalled();
+    expect(previous.ws.close).toHaveBeenCalled();
+    expect(service.client).toBe(socket);
+  });
+
   it('ignores connection updates from a socket that was already replaced', async () => {
     const replaced = socket;
     socket = fakeSocket();
