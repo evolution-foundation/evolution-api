@@ -238,6 +238,13 @@ describe('ChatwootService.markMessageAsFailed', () => {
     expect(query).not.toHaveBeenCalled();
   });
 
+  // It runs inside the messages.update loop: a throw would drop the rest of the batch.
+  it('does not throw when the Chatwoot database refuses the update', async () => {
+    const { service } = serviceWithDatabase(vi.fn(async () => Promise.reject(new Error('connection refused'))));
+
+    await expect(service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR' })).resolves.toBeUndefined();
+  });
+
   it('does nothing without a connection to the Chatwoot database', async () => {
     const { service } = buildService();
     service.pgClient = undefined;

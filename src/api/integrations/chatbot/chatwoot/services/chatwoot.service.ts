@@ -149,17 +149,23 @@ export class ChatwootService {
       },
     };
 
-    const result = await this.pgClient.query(
-      `
-        UPDATE messages
-        SET
-          status = 3,
-          additional_attributes = COALESCE(additional_attributes, '{}'::jsonb) || $1::jsonb,
-          updated_at = NOW()
-        WHERE id = $2
-      `,
-      [JSON.stringify(metadata), message.chatwootMessageId],
-    );
+    let result: { rowCount: number };
+    try {
+      result = await this.pgClient.query(
+        `
+          UPDATE messages
+          SET
+            status = 3,
+            additional_attributes = COALESCE(additional_attributes, '{}'::jsonb) || $1::jsonb,
+            updated_at = NOW()
+          WHERE id = $2
+        `,
+        [JSON.stringify(metadata), message.chatwootMessageId],
+      );
+    } catch (dbError) {
+      this.logger.error(`Could not mark Chatwoot message ${message.chatwootMessageId} as failed: ${dbError}`);
+      return;
+    }
 
     this.logger.warn(
       `Marked Chatwoot message ${message.chatwootMessageId} as failed after WhatsApp ${error.status}${
