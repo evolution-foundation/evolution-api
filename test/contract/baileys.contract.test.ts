@@ -295,6 +295,25 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).toHaveBeenCalledTimes(2);
     });
 
+    it('restarts on a new socket without a second reconnect from the closed one', async () => {
+      pair();
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await service.restartConnection();
+      expect(reconnect).toHaveBeenCalledTimes(1);
+
+      // The closed socket reports its own close with the error it was ended with.
+      const [restartError] = socket.end.mock.calls.at(-1);
+      await socket.emitEvents({
+        'connection.update': { connection: 'close', lastDisconnect: { error: restartError } },
+      });
+      await service.eventProcessingQueue;
+      await new Promise((resolve) => setImmediate(resolve));
+      vi.advanceTimersByTime(60_000);
+
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
     it('stays closed on 408 before pairing, when the QR codes ran out', async () => {
       const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
 
