@@ -1825,6 +1825,15 @@ export class BusinessStartupService extends ChannelStartupService {
   public async pollMessage() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
+  public async pollVoteMessage() {
+    throw new BadRequestException('Método não disponível na WhatsApp Business API');
+  }
+  public async productMessage() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async eventResponseMessage() {
+    throw new BadRequestException('Método não disponível na WhatsApp Business API');
+  }
   public async statusMessage() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
@@ -1915,6 +1924,9 @@ export class BusinessStartupService extends ChannelStartupService {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async fetchBusinessProfile() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async updateContact() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async updateProfileName() {
