@@ -382,3 +382,90 @@ describe('ChatwootService bot contact', () => {
     expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
   });
 });
+
+describe('ChatwootService.eventWhatsapp in a group', () => {
+  const group = ['120363', '000000006@g.us'].join('');
+  // A LID whose digits are not a valid phone number: libphonenumber-js returns undefined for it.
+  const unparsableLid = '214830120218799@lid';
+
+  function groupService() {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+    return { service, createMessage };
+  }
+
+  it('forwards a message sent from the phone when the owner participant is a LID', async () => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'G-ME-1', remoteJid: group, fromMe: true, addressingMode: 'lid', participant: unparsableLid },
+      pushName: 'Você',
+      message: { conversation: 'enviado do celular' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(createMessage.mock.calls[0][2]).toBe('enviado do celular');
+  });
+
+  it('labels a LID participant without participantAlt with its digits', async () => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'G-LID-2', remoteJid: group, fromMe: false, addressingMode: 'lid', participant: unparsableLid },
+      pushName: 'Maria',
+      message: { conversation: 'oi' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage.mock.calls[0][2]).toBe('**214830120218799 - Maria:**\n\noi');
+  });
+
+  it('does not format LID digits that happen to parse as a phone number', async () => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'G-LID-3', remoteJid: group, fromMe: false, addressingMode: 'lid', participant: '12345678901234@lid' },
+      pushName: 'Maria',
+      message: { conversation: 'oi' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage.mock.calls[0][2]).toBe('**12345678901234 - Maria:**\n\noi');
+  });
+
+  it('labels a LID participant with its participantAlt phone number when there is one', async () => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: {
+        id: 'G-LID-4',
+        remoteJid: group,
+        fromMe: false,
+        addressingMode: 'lid',
+        participant: unparsableLid,
+        participantAlt: phoneJid,
+      },
+      pushName: 'Maria',
+      message: { conversation: 'oi' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage.mock.calls[0][2]).toBe('**+55 11 90000 0004 - Maria:**\n\noi');
+  });
+
+  it('still formats a phone number participant', async () => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'G-PN-1', remoteJid: group, fromMe: false, participant: phoneJid },
+      pushName: 'Maria',
+      message: { conversation: 'oi' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage.mock.calls[0][2]).toBe('**+55 11 90000 0004 - Maria:**\n\noi');
+  });
+});
