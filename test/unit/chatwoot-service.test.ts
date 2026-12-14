@@ -518,6 +518,7 @@ describe('ChatwootService.copySentMessage, a message sent through the API', () =
     const { service } = buildService();
     const eventWhatsapp = vi.spyOn(service, 'eventWhatsapp').mockResolvedValue(created);
     vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(null);
     const executeRaw = vi.fn(async () => 0);
     for (const affected of rows) executeRaw.mockResolvedValueOnce(affected);
     service.prismaRepository.$executeRaw = executeRaw;
@@ -549,6 +550,37 @@ describe('ChatwootService.copySentMessage, a message sent through the API', () =
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('tries the link again when the database fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const { service, executeRaw } = withCopy(copy);
+      executeRaw.mockReset();
+      executeRaw.mockRejectedValueOnce(new Error('connection reset')).mockResolvedValueOnce(1);
+
+      const copying = service.copySentMessage(instance, sentByApi);
+      await vi.runAllTimersAsync();
+      await copying;
+
+      expect(executeRaw).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks the copy failed when WhatsApp answered with an error before the link', async () => {
+    const { service } = withCopy(copy);
+    const failedBeforeLink = { ...sentByApi, status: 'ERROR', chatwootMessageId: 77 };
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(failedBeforeLink);
+    const markMessageAsFailed = vi.spyOn(service, 'markMessageAsFailed').mockResolvedValue(undefined);
+
+    await service.copySentMessage(instance, sentByApi);
+
+    expect(markMessageAsFailed).toHaveBeenCalledWith(
+      failedBeforeLink,
+      expect.objectContaining({ status: 'ERROR', keyId: 'API-1' }),
+    );
   });
 
   it('links nothing when Chatwoot did not create a copy', async () => {

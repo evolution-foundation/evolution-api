@@ -1981,7 +1981,25 @@ export class ChatwootService {
         conversationId: copy.conversation_id,
       };
 
-      await this.retryUntilFound(() => this.updateChatwootMessageId(message, ids, instance));
+      // A database error is tried again, like a message that is not stored yet.
+      const linked = await this.retryUntilFound(() =>
+        this.updateChatwootMessageId(message, ids, instance).catch((error) => {
+          this.logger.warn(`Could not link ${message?.key?.id} to its Chatwoot copy yet: ${error}`);
+          return 0;
+        }),
+      );
+
+      // A WhatsApp error that came before the link could not be marked then: markMessageAsFailed() needs the link.
+      if (linked) {
+        const stored = await this.getMessageByKeyId(instance, message.key.id);
+        if (stored?.status === 'ERROR') {
+          await this.markMessageAsFailed(stored, {
+            status: 'ERROR',
+            keyId: message.key.id,
+            remoteJid: message.key.remoteJid,
+          });
+        }
+      }
 
       return copy;
     } catch (error) {

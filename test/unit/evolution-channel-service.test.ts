@@ -31,7 +31,7 @@ describe('EvolutionStartupService, a message sent through the API with Chatwoot 
 
     expect(service.chatwootService.copySentMessage).toHaveBeenCalledWith(
       expect.objectContaining({ instanceId: 'instance-id' }),
-      expect.objectContaining({ key: expect.objectContaining({ fromMe: true }) }),
+      expect.objectContaining({ key: expect.objectContaining({ id: expect.stringMatching(/\S/), fromMe: true }) }),
     );
     expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
   });
