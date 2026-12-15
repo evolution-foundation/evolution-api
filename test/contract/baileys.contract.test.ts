@@ -314,6 +314,101 @@ describe('BaileysStartupService contract', () => {
     expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
   });
 
+  describe('stopping a pairing in progress', () => {
+    beforeEach(async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+      await socket.emitEvents({ 'connection.update': { connection: 'connecting' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('connecting'));
+    });
+
+    it('ends the socket, closes the instance and does not reconnect when that socket closes', async () => {
+      expect(service.isPairing()).toBe(true);
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await service.stopPairing();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await socket.emitEvents({ 'connection.update': { connection: 'close', lastDisconnect: { error: {} } } });
+        await service.eventProcessingQueue;
+        vi.advanceTimersByTime(60_000);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(socket.end).toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('close');
+      expect(service.qrCode).toEqual(expect.objectContaining({ count: 0, code: undefined }));
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+
+    it('leaves the instance closed when a connecting write of the pairing was still on its way', async () => {
+      const { instance } = prismaRef.current;
+      let readRow: (row: unknown) => void = () => undefined;
+      // The status write of the next QR code reads the row only after the pairing has stopped.
+      instance.findUnique.mockImplementationOnce(() => new Promise((resolve) => (readRow = resolve)));
+      const readsBefore = instance.findUnique.mock.calls.length;
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+      await vi.waitFor(() => expect(instance.findUnique.mock.calls.length).toBeGreaterThan(readsBefore), {
+        timeout: 3000,
+      });
+
+      const writesBefore = instance.update.mock.calls.length;
+      const stopping = service.stopPairing();
+      readRow({ connectionStatus: 'close' });
+      await stopping;
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Only the close is written once the pairing stops: the queued connecting write is dropped, not overwritten.
+      const written = instance.update.mock.calls.slice(writesBefore).map(([{ data }]) => data.connectionStatus);
+      expect(written).toEqual(['close']);
+    });
+
+    it('is not a pairing once the device is paired', () => {
+      service.instance.authState.state.creds.account = { details: 'paired' };
+
+      expect(service.isPairing()).toBe(false);
+    });
+
+    it('still reports the closed instance when the database cannot store it, and rejects', async () => {
+      prismaRef.current.instance.update.mockRejectedValueOnce(new Error('database unavailable'));
+      emitMock.mockClear();
+
+      await expect(service.stopPairing()).rejects.toThrow('database unavailable');
+
+      await vi.waitFor(() =>
+        expect(emitMock).toHaveBeenCalledWith(
+          expect.objectContaining({
+            event: 'connection.update',
+            data: expect.objectContaining({ instance: 'contract-inst', state: 'close' }),
+          }),
+        ),
+      );
+    });
+
+    it('drops a QR code that was being processed when the pairing was stopped', async () => {
+      service.phoneNumber = ['5511', '999999999'].join('');
+      emitMock.mockClear();
+
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-LATE' } });
+      await service.eventProcessingQueue;
+      // connectionUpdate() is now waiting before it requests the pairing code.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await service.stopPairing();
+      await new Promise((resolve) => setTimeout(resolve, 1_300));
+
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+      expect(emitMock).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'qrcode.updated' }));
+    });
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({

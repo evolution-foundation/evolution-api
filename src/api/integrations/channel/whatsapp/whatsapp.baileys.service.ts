@@ -438,6 +438,46 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
+  /** A QR or pairing-code generation is in progress: the socket is connecting and no device is paired yet. */
+  public isPairing(): boolean {
+    return this.stateConnection?.state === 'connecting' && !this.instance.authState?.state?.creds?.account;
+  }
+
+  /**
+   * Stop the QR or pairing-code generation in progress and leave the instance closed, without reconnecting.
+   * Nothing else stops one short of a logout or of deleting the instance: a restart reconnects it. The stored
+   * credentials are not touched.
+   */
+  public async stopPairing(): Promise<void> {
+    this.endSession = true;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+
+    const client = this.client;
+    this.phoneNumber = undefined;
+    this.instance.qrcode = { count: 0 };
+    this.stateConnection = { state: 'close', statusReason: DisconnectReason.connectionClosed };
+
+    try {
+      client?.ws?.close();
+      client?.end(new Error('Pairing stopped'));
+    } catch {
+      // already closed
+    }
+
+    // Through the queue of status writes, as the latest one: the writes the stopped pairing still has queued are
+    // dropped, and a newer connection's own writes supersede this one.
+    const write = this.persistConnectionStatus('close', ++this.connectionEventOrder);
+
+    try {
+      await write;
+    } finally {
+      // The socket is already ended: report it even if the database could not store it (the error still reaches
+      // the caller).
+      this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+    }
+  }
+
   private persistConnectionStatus(
     next: InstanceConnectionStatus,
     eventOrder: number,
@@ -545,9 +585,17 @@ export class BaileysStartupService extends ChannelStartupService {
         this.instance.qrcode.pairingCode = null;
       }
 
+      // The pairing may have been stopped (stopPairing) while the code was requested: this QR code is stale.
+      if (this.endSession) {
+        return;
+      }
+
       qrcode.toDataURL(qr, optsQrcode, (error, base64) => {
         if (error) {
           this.logger.error('Qrcode generate failed:' + error.toString());
+          return;
+        }
+        if (this.endSession) {
           return;
         }
 
@@ -581,7 +629,7 @@ export class BaileysStartupService extends ChannelStartupService {
         ),
       );
 
-      if (!connection) await this.persistConnectionStatus('connecting', eventOrder);
+      if (!connection && !this.endSession) await this.persistConnectionStatus('connecting', eventOrder);
     }
 
     if (connection) {
