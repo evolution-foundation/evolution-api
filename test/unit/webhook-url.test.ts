@@ -41,6 +41,15 @@ describe('webhook settings schema', () => {
   it('does not check the url of a disabled webhook', () => {
     expect(validate({ webhook: { enabled: false, url: 'ftp://legacy' } }, webhookSchema).valid).toBe(true);
   });
+
+  it('rejects a long malformed url in linear time', () => {
+    const url = `http://${'a'.repeat(50_000)} x`;
+    const startedAt = performance.now();
+
+    expect(validate({ webhook: { enabled: true, url } }, webhookSchema).valid).toBe(false);
+    expect(validate({ instanceName: 'hook', webhook: { url } }, instanceSchema).valid).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  });
 });
 
 describe('instance creation schema', () => {
