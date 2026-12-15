@@ -18,6 +18,16 @@ describe('CACHE.LOCAL.TTL', () => {
     vi.stubEnv('CACHE_REDIS_TTL', '604800');
     expect(new ConfigService().get<CacheConf>('CACHE').LOCAL.TTL).toBe(86400);
   });
+
+  it('keeps 0 and falls back to one day on negative or non-numeric values', () => {
+    vi.stubEnv('CACHE_LOCAL_TTL', '0');
+    expect(new ConfigService().get<CacheConf>('CACHE').LOCAL.TTL).toBe(0);
+
+    for (const value of ['-1', 'abc', '']) {
+      vi.stubEnv('CACHE_LOCAL_TTL', value);
+      expect(new ConfigService().get<CacheConf>('CACHE').LOCAL.TTL).toBe(86400);
+    }
+  });
 });
 
 describe('SERVER.KEEPALIVE_TIMEOUT', () => {
