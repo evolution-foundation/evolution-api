@@ -416,8 +416,20 @@ export class InstanceController {
     const hideTokens = (instances: any[]) => {
       if (exposeToken) return instances;
 
+      const without = (relation: Record<string, any> | null | undefined, secret: string) => {
+        if (!relation) return relation;
+        const publicRelation = { ...relation };
+        delete publicRelation[secret];
+        return publicRelation;
+      };
+
       return instances.map((instance) => {
-        const publicInstance = { ...instance };
+        const publicInstance = {
+          ...instance,
+          Chatwoot: without(instance.Chatwoot, 'token'),
+          Proxy: without(instance.Proxy, 'password'),
+          Setting: without(instance.Setting, 'wavoipToken'),
+        };
         delete publicInstance.token;
         return publicInstance;
       });
