@@ -2,7 +2,7 @@ import { ConfigService, WaBusiness } from '@config/env.config';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { Request, RequestHandler } from 'express';
 
-// Without WA_BUSINESS_APP_SECRET the notifications are accepted unsigned, as before the check existed.
+// Without WA_BUSINESS_APP_SECRET the notifications are accepted unsigned.
 export function metaWebhookGuard(configService: ConfigService): RequestHandler {
   return (req: Request & { rawBody?: Buffer }, res, next) => {
     const secret = configService.get<WaBusiness>('WA_BUSINESS').APP_SECRET;

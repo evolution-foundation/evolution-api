@@ -18,7 +18,7 @@ import * as crypto from 'crypto';
  */
 export class EvoHubController extends MetaController {
   private readonly hubLogger = new Logger('EvoHubController');
-  protected readonly channelIntegration: string = Integration.EVOHUB;
+  protected readonly channelIntegrations: (string | null)[] = [Integration.EVOHUB];
 
   constructor(
     prismaRepository: PrismaRepository,

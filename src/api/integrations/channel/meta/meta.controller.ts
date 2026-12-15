@@ -8,7 +8,8 @@ import { ChannelController, ChannelControllerInterface } from '../channel.contro
 
 export class MetaController extends ChannelController implements ChannelControllerInterface {
   private readonly logger = new Logger('MetaController');
-  protected readonly channelIntegration: string = Integration.WHATSAPP_BUSINESS;
+  // An instance row may have no integration stored; the Meta channel still matches it by number.
+  protected readonly channelIntegrations: (string | null)[] = [Integration.WHATSAPP_BUSINESS, null];
 
   constructor(prismaRepository: PrismaRepository, waMonitor: WAMonitoringService) {
     super(prismaRepository, waMonitor);
@@ -19,53 +20,65 @@ export class MetaController extends ChannelController implements ChannelControll
   public async receiveWebhook(data: any) {
     if (data?.object !== 'whatsapp_business_account') return { status: 'success' };
 
+    // Meta redelivers the whole batch on a non-2xx answer, so a failed change is logged instead.
     for (const entry of data.entry ?? []) {
       for (const change of entry.changes ?? []) {
-        if (change.field === 'message_template_status_update') {
-          const template = await this.prismaRepository.template.findFirst({
-            where: { templateId: `${change.value?.message_template_id}` },
-          });
-
-          if (!template) {
-            console.log('template not found');
-            continue;
-          }
-
-          const { webhookUrl } = template;
-
-          await axios.post(webhookUrl, change.value, {
-            headers: {
-              'Content-Type': 'application/json',
-            },
-          });
-          continue;
+        try {
+          await this.receiveChange(data, entry, change);
+        } catch (error) {
+          this.logger.error(['WebhookService -> receiveWebhookMeta -> change not processed', error?.toString()]);
         }
-
-        const numberId = change.value?.metadata?.phone_number_id;
-
-        if (!numberId) {
-          this.logger.error('WebhookService -> receiveWebhookMeta -> numberId not found');
-          continue;
-        }
-
-        const instance = await this.prismaRepository.instance.findFirst({
-          where: { number: numberId, integration: this.channelIntegration },
-        });
-
-        if (!instance) {
-          this.logger.error('WebhookService -> receiveWebhookMeta -> instance not found');
-          continue;
-        }
-
-        const channel = this.waMonitor.waInstances[instance.name];
-        if (!channel) throw new Error('Instância da Cloud API indisponível para processar o webhook');
-
-        await channel.connectToWhatsapp({ ...data, entry: [{ ...entry, changes: [change] }] });
       }
     }
 
     return {
       status: 'success',
     };
+  }
+
+  private async receiveChange(data: any, entry: any, change: any) {
+    if (change.field === 'message_template_status_update') {
+      const template = await this.prismaRepository.template.findFirst({
+        where: { templateId: `${change.value?.message_template_id}` },
+      });
+
+      if (!template) {
+        console.log('template not found');
+        return;
+      }
+
+      const { webhookUrl } = template;
+
+      await axios.post(webhookUrl, change.value, {
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+      return;
+    }
+
+    const numberId = change.value?.metadata?.phone_number_id;
+
+    if (!numberId) {
+      this.logger.error('WebhookService -> receiveWebhookMeta -> numberId not found');
+      return;
+    }
+
+    const instance = await this.prismaRepository.instance.findFirst({
+      where: { number: numberId, OR: this.channelIntegrations.map((integration) => ({ integration })) },
+    });
+
+    if (!instance) {
+      this.logger.error('WebhookService -> receiveWebhookMeta -> instance not found');
+      return;
+    }
+
+    const channel = this.waMonitor.waInstances[instance.name];
+    if (!channel) {
+      this.logger.error(`WebhookService -> receiveWebhookMeta -> instance ${instance.name} not loaded`);
+      return;
+    }
+
+    await channel.connectToWhatsapp({ ...data, entry: [{ ...entry, changes: [change] }] });
   }
 }

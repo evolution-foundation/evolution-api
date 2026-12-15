@@ -52,7 +52,6 @@ export class BusinessStartupService extends ChannelStartupService {
 
   public stateConnection: wa.StateConnection = { state: 'open' };
 
-  public phoneNumber: string;
   public mobile: boolean;
 
   public get connectionStatus() {
@@ -140,7 +139,7 @@ export class BusinessStartupService extends ChannelStartupService {
           if (!content) continue;
 
           const messages = Array.isArray(content.messages) ? content.messages : [];
-          // Meta uses the smb_message_echoes webhook field with a message_echoes array in its value.
+          // Echoes come in message_echoes or smb_message_echoes; the first non-empty one is used.
           const echoes =
             [content.message_echoes, content.smb_message_echoes].find(
               (value) => Array.isArray(value) && value.length > 0,
@@ -454,7 +453,6 @@ export class BusinessStartupService extends ChannelStartupService {
     try {
       let messageRaw: any;
       let pushName: any;
-      let persistedMedia = false;
 
       if (received.messages) {
         const message = received.messages[0];
@@ -579,7 +577,6 @@ export class BusinessStartupService extends ChannelStartupService {
                 const createdMessage = await this.prismaRepository.message.create({
                   data: messageRaw,
                 });
-                persistedMedia = true;
 
                 await this.prismaRepository.media.create({
                   data: {
@@ -765,7 +762,7 @@ export class BusinessStartupService extends ChannelStartupService {
           }
         }
 
-        await this.sendDataWebhook(Events.MESSAGES_UPSERT, messageRaw);
+        this.deliverWithoutWaiting(this.sendDataWebhook(Events.MESSAGES_UPSERT, messageRaw));
 
         await chatbotController.emit({
           instance: { instanceName: this.instance.name, instanceId: this.instanceId },
@@ -774,7 +771,7 @@ export class BusinessStartupService extends ChannelStartupService {
           pushName: messageRaw.pushName,
         });
 
-        if (!persistedMedia) {
+        if (!this.isMediaMessage(message) && message.type !== 'sticker') {
           await this.prismaRepository.message.create({
             data: messageRaw,
           });
@@ -792,7 +789,7 @@ export class BusinessStartupService extends ChannelStartupService {
         }
 
         if (contact) {
-          await this.sendDataWebhook(Events.CONTACTS_UPDATE, contactRaw);
+          this.deliverWithoutWaiting(this.sendDataWebhook(Events.CONTACTS_UPDATE, contactRaw));
 
           if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
             await this.chatwootService.eventWhatsapp(
@@ -809,7 +806,7 @@ export class BusinessStartupService extends ChannelStartupService {
           return;
         }
 
-        await this.sendDataWebhook(Events.CONTACTS_UPSERT, contactRaw);
+        this.deliverWithoutWaiting(this.sendDataWebhook(Events.CONTACTS_UPSERT, contactRaw));
 
         await this.prismaRepository.contact.create({
           data: contactRaw,
@@ -858,7 +855,7 @@ export class BusinessStartupService extends ChannelStartupService {
             }
 
             if (action.type === 'delete') {
-              await this.sendDataWebhook(Events.MESSAGES_DELETE, key);
+              this.deliverWithoutWaiting(this.sendDataWebhook(Events.MESSAGES_DELETE, key));
 
               const message: any = {
                 messageId: findMessage.id,
@@ -875,10 +872,12 @@ export class BusinessStartupService extends ChannelStartupService {
               });
 
               if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
-                await this.chatwootService.eventWhatsapp(
-                  Events.MESSAGES_DELETE,
-                  { instanceName: this.instance.name, instanceId: this.instanceId },
-                  { key: key },
+                this.deliverWithoutWaiting(
+                  this.chatwootService.eventWhatsapp(
+                    Events.MESSAGES_DELETE,
+                    { instanceName: this.instance.name, instanceId: this.instanceId },
+                    { key: key },
+                  ),
                 );
               }
 
@@ -888,7 +887,7 @@ export class BusinessStartupService extends ChannelStartupService {
             const update = buildCloudApiStatusUpdate(action, findMessage.id, key, this.instanceId);
             if (!update) continue;
 
-            await this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event);
+            this.deliverWithoutWaiting(this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event));
 
             await this.prismaRepository.messageUpdate.create({
               data: update.data,
@@ -902,8 +901,12 @@ export class BusinessStartupService extends ChannelStartupService {
       }
     } catch (error) {
       this.logger.error(error);
-      throw error;
     }
+  }
+
+  // The customer webhook can retry for minutes; neither it nor Chatwoot holds the answer to Meta.
+  private deliverWithoutWaiting(delivery: Promise<unknown>) {
+    Promise.resolve(delivery).catch((error) => this.logger.error(error));
   }
 
   private convertMessageToRaw(message: any, content: any) {
@@ -1011,7 +1014,6 @@ export class BusinessStartupService extends ChannelStartupService {
     } catch (error) {
       this.logger.error('Error en eventHandler:');
       this.logger.error(error);
-      throw error;
     }
   }
 
