@@ -42,6 +42,7 @@ export declare namespace wa {
   export type QrCode = {
     count?: number;
     pairingCode?: string;
+    pairingCodeError?: string;
     base64?: string;
     code?: string;
   };
