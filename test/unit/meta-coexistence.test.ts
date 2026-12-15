@@ -300,9 +300,10 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
     expect(h.stored.map((item) => [item.key.remoteJid, item.pushName])).toEqual(expected);
     expect(h.emitted.map((item) => item.pushName)).toEqual(['Alice', 'Bob']);
     expect(h.updates.map((item) => [item.where.remoteJid, item.data.pushName])).toEqual(expected);
-    expect(
-      h.events.filter((item) => item.event === 'contacts.update').map((item) => item.data.pushName),
-    ).toEqual(['Alice', 'Bob']);
+    expect(h.events.filter((item) => item.event === 'contacts.update').map((item) => item.data.pushName)).toEqual([
+      'Alice',
+      'Bob',
+    ]);
   });
 
   it('never takes the name of an unmatched contact profile', async () => {
@@ -358,20 +359,26 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
       throw new Error('database unavailable');
     };
 
-    await expect(h.service.connectToWhatsapp(envelope({ metadata, message_echoes: [message()] }))).rejects.toThrow(
-      'database unavailable',
-    );
+    await expect(
+      h.service.connectToWhatsapp(envelope({ metadata, message_echoes: [message()] })),
+    ).rejects.toMatchObject({
+      status: 500,
+      message: [expect.stringContaining('database unavailable')],
+    });
   });
 
-  it.each(['audio', 'image', 'video', 'document', 'sticker'])('stores a %s sent from the app without S3', async (type) => {
-    const h = harness();
-    const media = { ...message(`wamid.${type}`), type, [type]: { id: 'synthetic-media', mime_type: `${type}/test` } };
-    await h.service.connectToWhatsapp(envelope({ metadata, message_echoes: [media] }));
+  it.each(['audio', 'image', 'video', 'document', 'sticker'])(
+    'stores a %s sent from the app without S3',
+    async (type) => {
+      const h = harness();
+      const media = { ...message(`wamid.${type}`), type, [type]: { id: 'synthetic-media', mime_type: `${type}/test` } };
+      await h.service.connectToWhatsapp(envelope({ metadata, message_echoes: [media] }));
 
-    expect(h.emitted).toHaveLength(1);
-    expect(h.emitted[0].msg.key.fromMe).toBe(true);
-    expect(h.stored).toHaveLength(1);
-  });
+      expect(h.emitted).toHaveLength(1);
+      expect(h.emitted[0].msg.key.fromMe).toBe(true);
+      expect(h.stored).toHaveLength(1);
+    },
+  );
 
   it('does not store again a media message the S3 path already stored', async () => {
     const h = harness();
@@ -493,7 +500,9 @@ describe('MetaController.receiveWebhook', () => {
       },
     } as any;
     const monitor = {
-      waInstances: Object.fromEntries(integrations.map((name) => [name, { connectToWhatsapp: async () => calls.push(name) }])),
+      waInstances: Object.fromEntries(
+        integrations.map((name) => [name, { connectToWhatsapp: async () => calls.push(name) }]),
+      ),
     } as any;
 
     await new MetaController(repository, monitor).receiveWebhook(envelope({ metadata, message_echoes: [message()] }));
@@ -572,7 +581,10 @@ describe('MetaController.receiveWebhook', () => {
         return failure;
       });
 
-      await expect(h.controller.receiveWebhook(h.payload)).rejects.toThrow('status delivery failed');
+      await expect(h.controller.receiveWebhook(h.payload)).rejects.toMatchObject({
+        status: 500,
+        message: [expect.stringContaining('status delivery failed')],
+      });
     });
   });
 });
