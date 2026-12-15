@@ -353,22 +353,24 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
     expect(h.updates[0].where).toEqual({ instanceId: 'tenant-a', remoteJid: jid(customer) });
   });
 
-  it('fails the processing when the message cannot be stored, so Meta retries', async () => {
+  it('logs a message that cannot be stored and keeps processing the batch', async () => {
     const h = harness();
-    h.service.prismaRepository.message.create = async () => {
-      throw new Error('database unavailable');
+    const create = h.service.prismaRepository.message.create;
+    h.service.prismaRepository.message.create = async (query: any) => {
+      if (query.data.key.id === 'wamid.phone-1') throw new Error('database unavailable');
+      return create(query);
     };
 
-    await expect(
-      h.service.connectToWhatsapp(envelope({ metadata, message_echoes: [message()] })),
-    ).rejects.toMatchObject({
-      status: 500,
-      message: [expect.stringContaining('database unavailable')],
-    });
+    await h.service.connectToWhatsapp(
+      envelope({ metadata, message_echoes: [message(), message('wamid.phone-2', secondCustomer)] }),
+    );
+
+    expect(h.stored.map((item) => item.key.id)).toEqual(['wamid.phone-2']);
+    expect(h.errors).toContainEqual(expect.objectContaining({ message: 'database unavailable' }));
   });
 
   it.each(['audio', 'image', 'video', 'document', 'sticker'])(
-    'stores a %s sent from the app without S3',
+    'delivers a %s sent from the app without S3 without storing it',
     async (type) => {
       const h = harness();
       const media = { ...message(`wamid.${type}`), type, [type]: { id: 'synthetic-media', mime_type: `${type}/test` } };
@@ -376,7 +378,7 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
 
       expect(h.emitted).toHaveLength(1);
       expect(h.emitted[0].msg.key.fromMe).toBe(true);
-      expect(h.stored).toHaveLength(1);
+      expect(h.stored).toHaveLength(0);
     },
   );
 
@@ -487,43 +489,86 @@ describe('MetaController.receiveWebhook', () => {
     expect(calls[2].data.entry[0].id).toBe('second-waba');
   });
 
-  it('routes the same phone number id only to an instance of its own integration', async () => {
-    const calls: string[] = [];
-    const integrations = ['WHATSAPP-BUSINESS', 'EVOHUB'];
-    const lookups: any[] = [];
-    const repository = {
-      instance: {
-        findFirst: async ({ where }: any) => {
-          lookups.push(where);
-          return { name: where.integration };
-        },
-      },
-    } as any;
-    const monitor = {
-      waInstances: Object.fromEntries(
-        integrations.map((name) => [name, { connectToWhatsapp: async () => calls.push(name) }]),
-      ),
-    } as any;
+  it.each([
+    [['EVOHUB', 'WHATSAPP-BUSINESS'], 'WHATSAPP-BUSINESS', 'EVOHUB'],
+    [['WHATSAPP-BUSINESS', 'EVOHUB'], 'WHATSAPP-BUSINESS', 'EVOHUB'],
+    [['EVOHUB', null], null, 'EVOHUB'],
+    [[null, 'EVOHUB'], null, 'EVOHUB'],
+  ])(
+    'routes the same phone number id to an instance of its own integration (stored: %j)',
+    async (stored, metaTarget, evohubTarget) => {
+      const rows = stored.map((integration) => ({
+        name: String(integration),
+        number: metadata.phone_number_id,
+        integration,
+      }));
+      const matches = (row: any, where: any): boolean => {
+        const { OR, ...fields } = where;
+        return (
+          Object.entries(fields).every(([field, value]) => row[field] === value) &&
+          (!OR || OR.some((alternative: any) => matches(row, alternative)))
+        );
+      };
+      const calls: string[] = [];
+      const repository = {
+        instance: { findFirst: async ({ where }: any) => rows.find((row) => matches(row, where)) ?? null },
+      } as any;
+      const monitor = {
+        waInstances: Object.fromEntries(
+          rows.map(({ name }) => [name, { connectToWhatsapp: async () => calls.push(name) }]),
+        ),
+      } as any;
 
-    await new MetaController(repository, monitor).receiveWebhook(envelope({ metadata, message_echoes: [message()] }));
-    await new EvoHubController(repository, monitor, {} as any).receiveWebhook(
-      envelope({ metadata, message_echoes: [message()] }),
+      await new MetaController(repository, monitor).receiveWebhook(envelope({ metadata, message_echoes: [message()] }));
+      await new EvoHubController(repository, monitor, {} as any).receiveWebhook(
+        envelope({ metadata, message_echoes: [message()] }),
+      );
+
+      expect(calls).toEqual([String(metaTarget), String(evohubTarget)]);
+    },
+  );
+
+  it('answers after a change it cannot process and goes on with the rest of the batch', async () => {
+    const calls: string[] = [];
+    const controller = new MetaController(
+      { instance: { findFirst: async ({ where }: any) => ({ name: where.number }) } } as any,
+      {
+        waInstances: {
+          'number-a': {
+            connectToWhatsapp: async () => {
+              calls.push('number-a');
+              throw new Error('processing failed');
+            },
+          },
+          'number-c': { connectToWhatsapp: async () => calls.push('number-c') },
+        },
+      } as any,
+    );
+    const data = envelope({ metadata: { phone_number_id: 'number-a' }, message_echoes: [message()] });
+    data.entry[0].changes.push(
+      { field: 'smb_message_echoes', value: { metadata: { phone_number_id: 'not-loaded' }, message_echoes: [message()] } },
+      { field: 'smb_message_echoes', value: { metadata: { phone_number_id: 'number-c' }, message_echoes: [message()] } },
     );
 
-    expect(lookups).toEqual(integrations.map((integration) => ({ number: metadata.phone_number_id, integration })));
-    expect(calls).toEqual(integrations);
+    await expect(controller.receiveWebhook(data)).resolves.toEqual({ status: 'success' });
+    expect(calls).toEqual(['number-a', 'number-c']);
   });
 
-  it('fails when the instance is not loaded or the processing fails', async () => {
+  it('answers without waiting for the webhook delivery of a message', async () => {
     const h = harness();
-    h.service.connectToWhatsapp = async () => {
-      throw new Error('processing failed');
-    };
-    const payload = envelope({ metadata, message_echoes: [message()] });
+    let release: () => void;
+    const delivery = new Promise<void>((resolve) => (release = resolve));
+    h.service.sendDataWebhook = () => delivery;
 
-    await expect(h.controller.receiveWebhook(payload)).rejects.toThrow('processing failed');
-    delete (h.controller as any).waMonitor.waInstances['tenant-a'];
-    await expect(h.controller.receiveWebhook(payload)).rejects.toThrow();
+    const answer = await Promise.race([
+      h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })).then(() => 'answered'),
+      new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
+    ]);
+    release();
+
+    expect(answer).toBe('answered');
+    expect(h.stored).toHaveLength(1);
+    expect(h.emitted).toHaveLength(1);
   });
 
   describe.each(['update webhook', 'delete webhook', 'delete Chatwoot'])('a status %s', (dispatch) => {
@@ -548,43 +593,33 @@ describe('MetaController.receiveWebhook', () => {
       else h.service.sendDataWebhook = handler;
     };
 
-    it('is delivered before the webhook is answered', async () => {
+    it('is started without holding the answer', async () => {
       const h = statusHarness();
       let release: () => void;
-      let started: () => void;
+      let started = false;
       const delivery = new Promise<void>((resolve) => (release = resolve));
-      const entered = new Promise<void>((resolve) => (started = resolve));
       setHandler(h, () => {
-        started();
+        started = true;
         return delivery;
       });
-      let answered = false;
-      const processing = h.controller.receiveWebhook(h.payload).then(() => (answered = true));
 
-      try {
-        await entered;
-        await new Promise((resolve) => setImmediate(resolve));
-        expect(answered).toBe(false);
-      } finally {
-        release();
-        await processing;
-      }
-      expect(answered).toBe(true);
+      const answer = await Promise.race([
+        h.controller.receiveWebhook(h.payload).then(() => 'answered'),
+        new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
+      ]);
+      release();
+
+      expect(answer).toBe('answered');
+      expect(started).toBe(true);
     });
 
-    it('fails the webhook when the delivery fails', async () => {
+    it('is logged when it fails, and the webhook is still answered', async () => {
       const h = statusHarness();
-      setHandler(h, () => {
-        const failure = Promise.reject(new Error('status delivery failed'));
-        // Keeps the run clean on code that drops this promise.
-        void failure.catch(() => {});
-        return failure;
-      });
+      setHandler(h, () => Promise.reject(new Error('status delivery failed')));
 
-      await expect(h.controller.receiveWebhook(h.payload)).rejects.toMatchObject({
-        status: 500,
-        message: [expect.stringContaining('status delivery failed')],
-      });
+      await expect(h.controller.receiveWebhook(h.payload)).resolves.toEqual({ status: 'success' });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(h.errors).toContainEqual(expect.objectContaining({ message: 'status delivery failed' }));
     });
   });
 });
