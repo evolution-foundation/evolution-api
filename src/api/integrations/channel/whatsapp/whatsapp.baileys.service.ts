@@ -517,7 +517,17 @@ export class BaileysStartupService extends ChannelStartupService {
 
         this.endSession = true;
 
-        return this.eventEmitter.emit('no.connection', this.instance.name);
+        this.eventEmitter.emit('no.connection', this.instance.name);
+
+        // Every QR code marked the instance `connecting` in the database, which is what fetchInstances reports. With
+        // endSession set the close of this socket is ignored, so nothing marked it `close` again: the instance looked
+        // connecting for good, and a restart answered that it is not connected. Written once the socket is being
+        // ended, so ending it does not wait for the database, and a failed write is only logged.
+        await this.prismaRepository.instance
+          .update({ where: { id: this.instanceId }, data: { connectionStatus: 'close' } })
+          .catch((error) => this.logger.error(`Could not mark the instance closed: ${error}`));
+
+        return;
       }
 
       const count = ++this.instance.qrcode.count;
@@ -543,6 +553,12 @@ export class BaileysStartupService extends ChannelStartupService {
         this.instance.qrcode.pairingCode = pairingCode;
       } else {
         this.instance.qrcode.pairingCode = null;
+      }
+
+      // The QR codes may have run out while the pairing code was requested: the instance was marked closed, and this
+      // QR code must not mark it connecting again.
+      if (this.endSession) {
+        return;
       }
 
       qrcode.toDataURL(qr, optsQrcode, (error, base64) => {

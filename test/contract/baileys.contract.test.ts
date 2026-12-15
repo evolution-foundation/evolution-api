@@ -314,6 +314,79 @@ describe('BaileysStartupService contract', () => {
     expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
   });
 
+  it('marks the instance closed in the database when the QR codes run out', async () => {
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+    await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+    expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+      where: { id: 'inst-id-1' },
+      data: { connectionStatus: 'connecting' },
+    });
+
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT;
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-LAST' } });
+
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      }),
+    );
+  });
+
+  it('ends the pairing without waiting for the database write when the QR codes run out', async () => {
+    const emit = vi.spyOn(service.eventEmitter, 'emit');
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT;
+    prismaRef.current.instance.update.mockImplementationOnce(() => new Promise(() => undefined));
+
+    void service.connectionUpdate({ qr: 'QR-LAST' });
+
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      }),
+    );
+    expect(emit).toHaveBeenCalledWith('no.connection', 'contract-inst');
+  });
+
+  it('ends the pairing even when the database cannot mark the instance closed', async () => {
+    const emit = vi.spyOn(service.eventEmitter, 'emit');
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT;
+    prismaRef.current.instance.update.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await expect(service.connectionUpdate({ qr: 'QR-LAST' })).resolves.toBeUndefined();
+
+    expect(emit).toHaveBeenCalledWith('no.connection', 'contract-inst');
+  });
+
+  it('keeps the instance closed when a QR code gets its pairing code after the QR codes ran out', async () => {
+    service.phoneNumber = '5511999999999';
+    let answer!: (code: string) => void;
+    socket.requestPairingCode = vi.fn(() => new Promise<string>((resolve) => (answer = resolve)));
+    service.instance.qrcode.count = service.configService.get('QRCODE').LIMIT - 1;
+
+    // The last QR code allowed: it waits 1 s and then for its pairing code.
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-WAITING' } });
+    await vi.waitFor(() => expect(socket.requestPairingCode).toHaveBeenCalled(), { timeout: 3000 });
+
+    await socket.emitEvents({ 'connection.update': { qr: 'QR-LAST' } });
+    await vi.waitFor(() =>
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      }),
+    );
+
+    answer('PAIR1234');
+    // Let that QR code go on with its answer.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+      where: { id: 'inst-id-1' },
+      data: { connectionStatus: 'close' },
+    });
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({
