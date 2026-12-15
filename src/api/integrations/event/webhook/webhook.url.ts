@@ -1,13 +1,15 @@
 import type { JSONSchema7 } from 'json-schema';
 import { Validator } from 'jsonschema';
 
+// The host must follow `://` directly: the URL parser alone would read `https:///hook` as host `hook`.
+const httpSchemeAndHost = /^https?:\/\/[^\s/?#]/i;
+
 // Surrounding whitespace is allowed: the controller stores the url trimmed.
-export const WEBHOOK_HTTP_URL_PATTERN = '^\\s*[hH][tT][tT][pP][sS]?://[^\\s/?#]+\\S*\\s*(?![\\s\\S])';
-
-const webhookUrlPattern = new RegExp(WEBHOOK_HTTP_URL_PATTERN);
-
+// Checked without a backtracking pattern, so a long url cannot stall the event loop.
 function isWebhookUrl(url: unknown): boolean {
-  return typeof url === 'string' && webhookUrlPattern.test(url) && URL.canParse(url.trim());
+  if (typeof url !== 'string') return false;
+  const trimmedUrl = url.trim();
+  return httpSchemeAndHost.test(trimmedUrl) && !/\s/.test(trimmedUrl) && URL.canParse(trimmedUrl);
 }
 
 Validator.prototype.customFormats['webhook-url'] = isWebhookUrl;
@@ -15,11 +17,10 @@ Validator.prototype.customFormats['webhook-url'] = isWebhookUrl;
 export const webhookUrlSchema: JSONSchema7 = {
   type: 'string',
   format: 'webhook-url',
-  pattern: WEBHOOK_HTTP_URL_PATTERN,
   description: 'The "url" must be a valid http or https URL',
 };
 
-// A disabled webhook and an empty url are stored as they came, as before this check existed.
+// A disabled webhook or an empty url is stored as received.
 export function persistedWebhookUrl(url: string | undefined, enabled: boolean | undefined): string | undefined {
   if (!enabled || typeof url !== 'string' || !url.trim()) {
     return url;

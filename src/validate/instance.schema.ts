@@ -52,7 +52,7 @@ export const instanceSchema: JSONSchema7 = {
     proxyUsername: { type: 'string' },
     proxyPassword: { type: 'string' },
     // Webhook
-    // The url is checked unless `enabled` is false; an empty url without `enabled` is still accepted, as before.
+    // The url is checked unless `enabled` is false; an empty url without `enabled` is accepted.
     webhook: {
       type: 'object',
       allOf: [
