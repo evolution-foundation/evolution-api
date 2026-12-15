@@ -99,6 +99,17 @@ const appSecret = 'synthetic-test-app-secret';
 const signBody = (body: string, secret = appSecret) =>
   `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`;
 
+const pending = () => {
+  let release: () => void = () => {};
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+};
+const settledWithin50ms = (work: Promise<unknown>) =>
+  Promise.race([
+    work.then(() => 'settled'),
+    new Promise((resolve) => setTimeout(() => resolve('still waiting'), 50)),
+  ]);
+
 const servers: { close: () => void; closeAllConnections: () => void }[] = [];
 afterEach(() => {
   servers.splice(0).forEach((server) => {
@@ -172,7 +183,7 @@ describe('POST /webhook/meta', () => {
     expect(h.events).toHaveLength(0);
   });
 
-  it('processes a notification signed over its original UTF-8 bytes before answering', async () => {
+  it('answers a notification signed over its original UTF-8 bytes and processes it', async () => {
     const h = await routerHarness();
     const body = JSON.stringify(
       envelope({ metadata, message_echoes: [{ ...message(), text: { body: 'Olá 👋' } }] }),
@@ -184,8 +195,19 @@ describe('POST /webhook/meta', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: 'success' });
     expect(h.dispatches()).toBe(1);
-    expect(h.stored).toHaveLength(1);
+    await vi.waitFor(() => expect(h.stored).toHaveLength(1));
     expect(h.emitted[0].msg.key).toEqual({ id: 'wamid.phone-1', remoteJid: jid(customer), fromMe: true });
+  });
+
+  it('answers before a slow bot finishes', async () => {
+    const h = await routerHarness('');
+    const bot = pending();
+    hooks.emit = () => bot.promise;
+
+    const answer = await settledWithin50ms(h.post(JSON.stringify(envelope({ metadata, message_echoes: [message()] }))));
+    bot.release();
+
+    expect(answer).toBe('settled');
   });
 
   it('rejects a signed notification when the raw bytes were not kept', async () => {
@@ -262,7 +284,7 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
   it('keeps a message from the phone_number_id outgoing outside the echo arrays', async () => {
     const h = harness();
     const outgoing = { ...message('wamid.business-id'), from: metadata.phone_number_id };
-    await h.controller.receiveWebhook(envelope({ metadata, messages: [outgoing] }, 'messages'));
+    await h.controller.receiveBatch(envelope({ metadata, messages: [outgoing] }, 'messages'));
 
     expect(h.stored[0].key).toEqual({ id: outgoing.id, remoteJid: jid(customer), fromMe: true });
     expect(h.emitted[0].remoteJid).toBe(jid(customer));
@@ -281,7 +303,7 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
       from: isEcho ? metadata.display_phone_number : number,
     }));
 
-    await h.controller.receiveWebhook(
+    await h.controller.receiveBatch(
       envelope({
         metadata,
         contacts: [
@@ -313,7 +335,7 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
       pushName: 'Saved customer',
     });
 
-    await h.controller.receiveWebhook(
+    await h.controller.receiveBatch(
       envelope({
         metadata,
         contacts: [{ wa_id: secondCustomer, profile: { name: 'Unrelated customer' } }],
@@ -456,12 +478,42 @@ describe('BusinessStartupService.connectToWhatsapp, Coexistence echoes', () => {
 });
 
 describe('MetaController.receiveWebhook', () => {
-  it('waits for the echo to be processed before answering', async () => {
+  it('answers before a slow bot finishes, and then completes the processing', async () => {
     const h = harness();
-    await h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] }));
+    const bot = pending();
+    hooks.emit = (data: any) => {
+      h.emitted.push(data);
+      return bot.promise;
+    };
 
-    expect(h.emitted).toHaveLength(1);
-    expect(h.stored).toHaveLength(1);
+    const answer = await settledWithin50ms(h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })));
+    expect(answer).toBe('settled');
+
+    await vi.waitFor(() => expect(h.emitted).toHaveLength(1));
+    expect(h.stored).toHaveLength(0);
+    bot.release();
+    await vi.waitFor(() => expect(h.stored).toHaveLength(1));
+  });
+
+  it('answers before a slow event handler finishes', async () => {
+    const h = harness();
+    const handler = pending();
+    h.service.eventHandler = () => handler.promise;
+
+    const answer = await settledWithin50ms(h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })));
+    handler.release();
+
+    expect(answer).toBe('settled');
+  });
+
+  it('logs a batch it cannot read instead of rejecting', async () => {
+    const h = harness();
+    const logged = vi.spyOn((h.controller as any).logger, 'error').mockImplementation(() => {});
+
+    await expect(
+      h.controller.receiveWebhook({ object: 'whatsapp_business_account', entry: [{ changes: 5 }] }),
+    ).resolves.toEqual({ status: 'success' });
+    await vi.waitFor(() => expect(logged).toHaveBeenCalled());
   });
 
   it('routes every change of every entry to its own instance', async () => {
@@ -480,7 +532,7 @@ describe('MetaController.receiveWebhook', () => {
     data.entry[0].changes.push({ field: 'smb_message_echoes', value: values[1] });
     data.entry.push({ id: 'second-waba', changes: [{ field: 'smb_message_echoes', value: values[2] }] });
 
-    await controller.receiveWebhook(data);
+    await controller.receiveBatch(data);
 
     expect(calls.map((item) => item.name)).toEqual(names);
     expect(calls[1].data.entry[0].changes).toHaveLength(1);
@@ -519,8 +571,8 @@ describe('MetaController.receiveWebhook', () => {
         ),
       } as any;
 
-      await new MetaController(repository, monitor).receiveWebhook(envelope({ metadata, message_echoes: [message()] }));
-      await new EvoHubController(repository, monitor, {} as any).receiveWebhook(
+      await new MetaController(repository, monitor).receiveBatch(envelope({ metadata, message_echoes: [message()] }));
+      await new EvoHubController(repository, monitor, {} as any).receiveBatch(
         envelope({ metadata, message_echoes: [message()] }),
       );
 
@@ -528,7 +580,7 @@ describe('MetaController.receiveWebhook', () => {
     },
   );
 
-  it('answers after a change it cannot process and goes on with the rest of the batch', async () => {
+  it('goes on with the rest of the batch after a change it cannot process', async () => {
     const calls: string[] = [];
     const controller = new MetaController(
       { instance: { findFirst: async ({ where }: any) => ({ name: where.number }) } } as any,
@@ -550,23 +602,19 @@ describe('MetaController.receiveWebhook', () => {
       { field: 'smb_message_echoes', value: { metadata: { phone_number_id: 'number-c' }, message_echoes: [message()] } },
     );
 
-    await expect(controller.receiveWebhook(data)).resolves.toEqual({ status: 'success' });
+    await expect(controller.receiveBatch(data)).resolves.toBeUndefined();
     expect(calls).toEqual(['number-a', 'number-c']);
   });
 
-  it('answers without waiting for the webhook delivery of a message', async () => {
+  it('processes a message without waiting for its webhook delivery', async () => {
     const h = harness();
-    let release: () => void;
-    const delivery = new Promise<void>((resolve) => (release = resolve));
-    h.service.sendDataWebhook = () => delivery;
+    const delivery = pending();
+    h.service.sendDataWebhook = () => delivery.promise;
 
-    const answer = await Promise.race([
-      h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })).then(() => 'answered'),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
-    ]);
-    release();
+    const processing = await settledWithin50ms(h.controller.receiveBatch(envelope({ metadata, message_echoes: [message()] })));
+    delivery.release();
 
-    expect(answer).toBe('answered');
+    expect(processing).toBe('settled');
     expect(h.stored).toHaveLength(1);
     expect(h.emitted).toHaveLength(1);
   });
@@ -593,33 +641,30 @@ describe('MetaController.receiveWebhook', () => {
       else h.service.sendDataWebhook = handler;
     };
 
-    it('is started without holding the answer', async () => {
+    it('is started without holding the processing', async () => {
       const h = statusHarness();
-      let release: () => void;
+      const delivery = pending();
       let started = false;
-      const delivery = new Promise<void>((resolve) => (release = resolve));
       setHandler(h, () => {
         started = true;
-        return delivery;
+        return delivery.promise;
       });
 
-      const answer = await Promise.race([
-        h.controller.receiveWebhook(h.payload).then(() => 'answered'),
-        new Promise((resolve) => setTimeout(() => resolve('waiting'), 50)),
-      ]);
-      release();
+      const processing = await settledWithin50ms(h.controller.receiveBatch(h.payload));
+      delivery.release();
 
-      expect(answer).toBe('answered');
+      expect(processing).toBe('settled');
       expect(started).toBe(true);
     });
 
-    it('is logged when it fails, and the webhook is still answered', async () => {
+    it('is logged when it fails', async () => {
       const h = statusHarness();
       setHandler(h, () => Promise.reject(new Error('status delivery failed')));
 
-      await expect(h.controller.receiveWebhook(h.payload)).resolves.toEqual({ status: 'success' });
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(h.errors).toContainEqual(expect.objectContaining({ message: 'status delivery failed' }));
+      await expect(h.controller.receiveBatch(h.payload)).resolves.toBeUndefined();
+      await vi.waitFor(() =>
+        expect(h.errors).toContainEqual(expect.objectContaining({ message: 'status delivery failed' })),
+      );
     });
   });
 });
