@@ -58,7 +58,13 @@ import {
   StatusMessage,
   TypeButton,
 } from '@api/dto/sendMessage.dto';
-import { whatsappIngestRunner } from '@api/integrations/channel/whatsapp/whatsapp-ingest-runner';
+import { waitForChatwootDelivery } from '@api/integrations/channel/whatsapp/whatsapp-ingest-delivery';
+import {
+  WHATSAPP_INGEST_CHATWOOT_WAIT_MS,
+  WHATSAPP_MEDIA_DOWNLOAD_TIMED_OUT,
+  WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS,
+  whatsappIngestRunner,
+} from '@api/integrations/channel/whatsapp/whatsapp-ingest-runner';
 import {
   AvatarPicture,
   classifyProfilePictureError,
@@ -122,6 +128,7 @@ import { buildContactVcard } from '@utils/contact-vcard';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { formatCaughtError } from '@utils/formatCaughtError';
+import { waitAtMost } from '@utils/keyed-serial-runner';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { status } from '@utils/renderStatus';
@@ -1916,14 +1923,44 @@ export class BaileysStartupService extends ChannelStartupService {
           }
 
           const ingestKey = `${received.key.remoteJid}`;
-          void whatsappIngestRunner.run(`${this.instanceId}|${ingestKey}`, async () => {
+          void whatsappIngestRunner.run(`${this.instanceId}|${ingestKey}`, async (lane) => {
             try {
-              const chatwootSentMessage = chatwootDelivery
-                ? await chatwootDelivery.catch((error) => {
-                    logForwardFailure(error);
-                    return null;
-                  })
-                : null;
+              // The native row never waits for Chatwoot without bound (task 67: a
+              // delivery that never settled held this chat's lane for a day). Past
+              // the limit the row is written without Chatwoot ids; a late ack still
+              // fills them in (the bus outcome does the same for bus deliveries).
+              let nativeRowId: string | null = null;
+              lane.stage('chatwoot_delivery');
+              const chatwootSentMessage = await waitForChatwootDelivery<any>(
+                chatwootDelivery,
+                WHATSAPP_INGEST_CHATWOOT_WAIT_MS,
+                {
+                  onFailure: logForwardFailure,
+                  onTimeout: () => {
+                    this.logger.warn(
+                      JSON.stringify({
+                        event: 'whatsapp_ingest_delivery_timeout',
+                        instanceId: this.instanceId,
+                        waitedMs: WHATSAPP_INGEST_CHATWOOT_WAIT_MS,
+                      }),
+                    );
+                  },
+                  onLate: (ack) => {
+                    if (!(ack?.id > 0)) return;
+                    const ids = {
+                      chatwootMessageId: ack.id,
+                      chatwootInboxId: ack.inbox_id,
+                      chatwootConversationId: ack.conversation_id,
+                    };
+                    // Before the insert: it carries them. After: fill them in.
+                    if (!nativeRowId) Object.assign(messageRaw, ids);
+                    else
+                      void this.prismaRepository.message
+                        .updateMany({ where: { id: nativeRowId, chatwootMessageId: null }, data: ids })
+                        .catch(() => undefined);
+                  },
+                },
+              );
               if (chatwootSentMessage?.id) {
                 messageRaw.chatwootMessageId = chatwootSentMessage.id;
                 messageRaw.chatwootInboxId = chatwootSentMessage.inbox_id;
@@ -1945,6 +1982,7 @@ export class BaileysStartupService extends ChannelStartupService {
                 );
               }
 
+              lane.stage('speech_to_text');
               if (this.configService.get<Openai>('OPENAI').ENABLED && received?.message?.audioMessage) {
                 const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
                   where: { instanceId: this.instanceId },
@@ -1960,6 +1998,7 @@ export class BaileysStartupService extends ChannelStartupService {
                 }
               }
 
+              lane.stage('native_row');
               if (
                 this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE &&
                 (await this.isStoredRetransmission(type, messageRaw))
@@ -1971,10 +2010,28 @@ export class BaileysStartupService extends ChannelStartupService {
                     messageType: messageRaw.messageType,
                   }),
                 );
+              } else if (
+                this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE &&
+                lane.timedOut &&
+                (await this.hasNativeRowForKey(messageRaw))
+              ) {
+                // The lane gave up on this task and moved on; the row of this key was
+                // written meanwhile (retransmission or recovery): never a second one.
+                this.logger.warn(
+                  JSON.stringify({ event: 'whatsapp_ingest_late_row_skipped', instanceId: this.instanceId }),
+                );
+                return;
               } else if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
                 // eslint-disable-next-line @typescript-eslint/no-unused-vars
                 const { pollUpdates, ...messageData } = messageRaw;
                 const msg = await this.prismaRepository.message.create({ data: messageData });
+                nativeRowId = msg.id;
+                if (lane.timedOut) {
+                  // Late task: the media and unread work below is what lagged; the row is in.
+                  this.logger.warn(
+                    JSON.stringify({ event: 'whatsapp_ingest_late_row_written', instanceId: this.instanceId }),
+                  );
+                }
 
                 const { remoteJid } = received.key;
                 const timestamp = msg.messageTimestamp;
@@ -2003,9 +2060,11 @@ export class BaileysStartupService extends ChannelStartupService {
                   this.logger.info(`Update readed messages duplicated ignored [avoid deadlock]: ${messageKey}`);
                 }
 
+                lane.stage('native_media');
                 await this.retainNativeMessageMedia(received, messageRaw, msg);
               }
 
+              lane.stage('webhook');
               if (this.localWebhook.enabled) {
                 if (isMedia && this.localWebhook.webhookBase64) {
                   try {
@@ -2054,6 +2113,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
               if (received.key.remoteJid === 'status@broadcast') return;
 
+              lane.stage('contact');
               const contact = await this.prismaRepository.contact.findFirst({
                 where: { remoteJid: received.key.remoteJid, instanceId: this.instanceId },
               });
@@ -5059,7 +5119,31 @@ export class BaileysStartupService extends ChannelStartupService {
     return map[mediaType] || null;
   }
 
+  // Baileys' download never settles when the CDN stream fails mid-body: it pipes
+  // the HTTP body into the decipher with .pipe(), which does not forward source
+  // errors, so `for await` over the output waits forever (task 67: a 52 MB group
+  // video held 12 instances' Chatwoot deliveries and their chat lanes for a day).
+  // Every download is bounded; a timeout is a transient media failure.
   public async getBase64FromMediaMessage(data: getBase64FromMediaMessageDto, getBuffer = false) {
+    const started = Date.now();
+    const result = await waitAtMost(
+      this.getBase64FromMediaMessageUnbounded(data, getBuffer),
+      WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS,
+    );
+    if (result.settled) return result.value;
+    this.logger.error(
+      JSON.stringify({
+        event: 'whatsapp_media_download_timeout',
+        instanceId: this.instanceId,
+        messageType:
+          typeof (data?.message as any)?.messageType === 'string' ? (data.message as any).messageType : undefined,
+        waitedMs: Date.now() - started,
+      }),
+    );
+    throw new Error(WHATSAPP_MEDIA_DOWNLOAD_TIMED_OUT);
+  }
+
+  private async getBase64FromMediaMessageUnbounded(data: getBase64FromMediaMessageDto, getBuffer = false) {
     try {
       const m = data?.message;
       const convertToMp4 = data?.convertToMp4 ?? false;
@@ -6139,6 +6223,23 @@ export class BaileysStartupService extends ChannelStartupService {
       take: 3,
     });
     return isNativeRetransmission(existing, messageRaw);
+  }
+
+  // Any native row of this exact WhatsApp key (all content types).
+  private async hasNativeRowForKey(messageRaw: any): Promise<boolean> {
+    if (typeof messageRaw?.key?.id !== 'string') return false;
+    const existing = await this.prismaRepository.message.findFirst({
+      where: {
+        instanceId: this.instanceId,
+        AND: [
+          { key: { path: ['id'], equals: messageRaw.key.id } },
+          { key: { path: ['remoteJid'], equals: messageRaw.key.remoteJid } },
+          { key: { path: ['fromMe'], equals: messageRaw.key.fromMe } },
+        ],
+      },
+      select: { id: true },
+    });
+    return Boolean(existing);
   }
 
   private async retainNativeMessageMedia(received: proto.IWebMessageInfo, messageRaw: any, msg: any) {

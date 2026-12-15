@@ -22,6 +22,8 @@ const transientPatterns = [
   /socket hang up|Connection Closed|Connection Terminated|Timed Out|timeout of \d+ms exceeded/i,
   /status code (429|5\d\d)\b/,
   /native_media_refresh_persistence_CAS_refused/,
+  // A download that did not finish in time (WhatsApp media download deadline).
+  /WhatsappMediaDownloadTimedOut/,
 ];
 
 export function mediaFailureKind(error: unknown): MediaFailureKind {

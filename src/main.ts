@@ -1,7 +1,10 @@
 // Import this first from sentry instrument!
 import '@utils/instrumentSentry';
 
-import { whatsappIngestRunner } from '@api/integrations/channel/whatsapp/whatsapp-ingest-runner';
+import {
+  startIngestLaneStallReport,
+  whatsappIngestRunner,
+} from '@api/integrations/channel/whatsapp/whatsapp-ingest-runner';
 // Now import other modules
 import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
@@ -37,6 +40,7 @@ import { join } from 'path';
 async function initWA() {
   await waMonitor.loadInstance();
   await chatwootService.startOutboundWorker();
+  startIngestLaneStallReport();
 }
 
 async function bootstrap() {
