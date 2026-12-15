@@ -102,7 +102,12 @@ describe('WebhookController.set', () => {
   it('rejects a malformed url on an enabled webhook before storing it', async () => {
     const { upsert, controller } = setup();
 
-    for (const url of ['https://?', 'https://example.com:invalid/hook', 'https://[invalid]/hook', 'ftp://example.com']) {
+    for (const url of [
+      'https://?',
+      'https://example.com:invalid/hook',
+      'https://[invalid]/hook',
+      'ftp://example.com',
+    ]) {
       await expect(controller.set('hook', { webhook: { enabled: true, events: [], url } })).rejects.toMatchObject({
         status: 400,
         message: ['The "url" must be a valid http or https URL'],
