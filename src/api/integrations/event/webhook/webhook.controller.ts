@@ -18,7 +18,7 @@ export class WebhookController extends EventController implements EventControlle
   }
 
   override async set(instanceName: string, data: EventDto): Promise<wa.LocalWebHook> {
-    const url = persistedWebhookUrl(data.webhook?.url);
+    const url = persistedWebhookUrl(data.webhook?.url, data.webhook?.enabled);
 
     if (!data.webhook?.enabled) {
       data.webhook.events = [];

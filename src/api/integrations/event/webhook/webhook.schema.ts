@@ -31,7 +31,7 @@ export const webhookSchema: JSONSchema7 = {
       type: 'object',
       properties: {
         enabled: { type: 'boolean' },
-        url: webhookUrlSchema,
+        url: { type: 'string' },
         headers: { type: 'object' },
         byEvents: { type: 'boolean' },
         base64: { type: 'boolean' },
@@ -46,6 +46,12 @@ export const webhookSchema: JSONSchema7 = {
       },
       required: ['enabled', 'url'],
       ...isNotEmpty('enabled', 'url'),
+      allOf: [
+        {
+          if: { properties: { enabled: { const: true } }, required: ['enabled'] },
+          then: { properties: { url: webhookUrlSchema } },
+        },
+      ],
     },
   },
   required: ['webhook'],
