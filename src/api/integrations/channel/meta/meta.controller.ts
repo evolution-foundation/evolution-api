@@ -18,9 +18,19 @@ export class MetaController extends ChannelController implements ChannelControll
   integrationEnabled: boolean;
 
   public async receiveWebhook(data: any) {
-    if (data?.object !== 'whatsapp_business_account') return { status: 'success' };
+    if (data?.object === 'whatsapp_business_account') {
+      // Answered at once: Meta redelivers the whole batch on a slow or non-2xx answer.
+      this.receiveBatch(data).catch((error) =>
+        this.logger.error(['WebhookService -> receiveWebhookMeta -> batch not processed', error?.toString()]),
+      );
+    }
 
-    // Meta redelivers the whole batch on a non-2xx answer, so a failed change is logged instead.
+    return {
+      status: 'success',
+    };
+  }
+
+  public async receiveBatch(data: any) {
     for (const entry of data.entry ?? []) {
       for (const change of entry.changes ?? []) {
         try {
@@ -30,10 +40,6 @@ export class MetaController extends ChannelController implements ChannelControll
         }
       }
     }
-
-    return {
-      status: 'success',
-    };
   }
 
   private async receiveChange(data: any, entry: any, change: any) {
