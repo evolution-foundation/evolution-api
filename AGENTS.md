@@ -19,7 +19,6 @@
   acceptance step. Preserve staging-only runtime experiments separately.
   This owner directive applies until changed; see
   `visard-bbc-workspace/decisions/2026-09-28-lab-first-production.md`.
-- Every BBC-related pull request description must mention `@Razario`.
 - GitHub Actions is packaging and deployment transport only. Exactly one
   source workflow may remain; do not restore upstream lint, test, security,
   publisher, maintenance, or PR workflows. Agents run focused quality checks
