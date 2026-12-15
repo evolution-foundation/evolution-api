@@ -105,10 +105,7 @@ const pending = () => {
   return { promise, release };
 };
 const settledWithin50ms = (work: Promise<unknown>) =>
-  Promise.race([
-    work.then(() => 'settled'),
-    new Promise((resolve) => setTimeout(() => resolve('still waiting'), 50)),
-  ]);
+  Promise.race([work.then(() => 'settled'), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 50))]);
 
 const servers: { close: () => void; closeAllConnections: () => void }[] = [];
 afterEach(() => {
@@ -486,7 +483,9 @@ describe('MetaController.receiveWebhook', () => {
       return bot.promise;
     };
 
-    const answer = await settledWithin50ms(h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })));
+    const answer = await settledWithin50ms(
+      h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })),
+    );
     expect(answer).toBe('settled');
 
     await vi.waitFor(() => expect(h.emitted).toHaveLength(1));
@@ -500,7 +499,9 @@ describe('MetaController.receiveWebhook', () => {
     const handler = pending();
     h.service.eventHandler = () => handler.promise;
 
-    const answer = await settledWithin50ms(h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })));
+    const answer = await settledWithin50ms(
+      h.controller.receiveWebhook(envelope({ metadata, message_echoes: [message()] })),
+    );
     handler.release();
 
     expect(answer).toBe('settled');
@@ -598,8 +599,14 @@ describe('MetaController.receiveWebhook', () => {
     );
     const data = envelope({ metadata: { phone_number_id: 'number-a' }, message_echoes: [message()] });
     data.entry[0].changes.push(
-      { field: 'smb_message_echoes', value: { metadata: { phone_number_id: 'not-loaded' }, message_echoes: [message()] } },
-      { field: 'smb_message_echoes', value: { metadata: { phone_number_id: 'number-c' }, message_echoes: [message()] } },
+      {
+        field: 'smb_message_echoes',
+        value: { metadata: { phone_number_id: 'not-loaded' }, message_echoes: [message()] },
+      },
+      {
+        field: 'smb_message_echoes',
+        value: { metadata: { phone_number_id: 'number-c' }, message_echoes: [message()] },
+      },
     );
 
     await expect(controller.receiveBatch(data)).resolves.toBeUndefined();
@@ -611,7 +618,9 @@ describe('MetaController.receiveWebhook', () => {
     const delivery = pending();
     h.service.sendDataWebhook = () => delivery.promise;
 
-    const processing = await settledWithin50ms(h.controller.receiveBatch(envelope({ metadata, message_echoes: [message()] })));
+    const processing = await settledWithin50ms(
+      h.controller.receiveBatch(envelope({ metadata, message_echoes: [message()] })),
+    );
     delivery.release();
 
     expect(processing).toBe('settled');
