@@ -77,7 +77,7 @@ export async function resolvePublicHost(host: string): Promise<string> {
     throw new BadRequestException(new InternalAddressError(target).message);
   }
 
-  return addresses[0].address;
+  return (addresses.find(({ family }) => family === 4) ?? addresses[0]).address;
 }
 
 export async function assertPublicUrl(value: string): Promise<void> {
