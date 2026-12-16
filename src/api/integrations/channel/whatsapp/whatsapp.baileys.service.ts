@@ -852,6 +852,8 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private async createClient(number?: string): Promise<WASocket> {
+    this.instance.qrcode.pairingCode = null;
+    this.instance.qrcode.pairingCodeError = undefined;
     this.instance.authState = await this.defineAuthState();
 
     if (number) {
