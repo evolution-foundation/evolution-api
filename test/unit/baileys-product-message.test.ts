@@ -1,5 +1,3 @@
-import { Readable } from 'node:stream';
-
 import { describe, expect, it, vi } from 'vitest';
 import { validate } from 'jsonschema';
 
@@ -26,8 +24,8 @@ describe('BaileysStartupService.productMessage', () => {
   it('sends a catalog product with the image URL and the business owner', async () => {
     const service = fakeService();
     const productImage = 'https://example.com/product.jpg';
-    const downloaded = { stream: Readable.from([Buffer.from('jpg')]) };
-    service.downloadMediaStream = vi.fn(async () => downloaded);
+    const downloaded = Buffer.from('jpg');
+    service.downloadMediaBuffer = vi.fn(async () => downloaded);
 
     await service.productMessage({
       number,
@@ -40,7 +38,7 @@ describe('BaileysStartupService.productMessage', () => {
     });
 
     const [to, content] = service.sendMessageWithTyping.mock.calls[0];
-    expect(service.downloadMediaStream).toHaveBeenCalledWith(productImage);
+    expect(service.downloadMediaBuffer).toHaveBeenCalledWith(productImage);
     expect(to).toBe(number);
     expect(content).toEqual(
       expect.objectContaining({

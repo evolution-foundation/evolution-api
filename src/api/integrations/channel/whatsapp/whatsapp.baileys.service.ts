@@ -3210,7 +3210,7 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     const productImage = /^https?:\/\//i.test(data.productImage)
-      ? await this.downloadMediaStream(data.productImage)
+      ? await this.downloadMediaBuffer(data.productImage)
       : Buffer.from(data.productImage, 'base64');
 
     return await this.sendMessageWithTyping(
@@ -3293,14 +3293,14 @@ export class BaileysStartupService extends ChannelStartupService {
     }
     if (status.type === 'image') {
       return {
-        content: { image: await this.downloadMediaStream(status.content), caption: status.caption },
+        content: { image: await this.downloadMediaBuffer(status.content), caption: status.caption },
         option: { statusJidList: status.statusJidList },
       };
     }
 
     if (status.type === 'video') {
       return {
-        content: { video: await this.downloadMediaStream(status.content), caption: status.caption },
+        content: { video: await this.downloadMediaBuffer(status.content), caption: status.caption },
         option: { statusJidList: status.statusJidList },
       };
     }
@@ -3337,6 +3337,11 @@ export class BaileysStartupService extends ChannelStartupService {
   private async downloadMediaStream(url: string): Promise<{ stream: Readable }> {
     const response = await axios.get(url, { responseType: 'stream', ...publicHttpAgents() });
     return { stream: response.data };
+  }
+
+  private async downloadMediaBuffer(url: string): Promise<Buffer> {
+    const response = await axios.get(url, { responseType: 'arraybuffer', ...publicHttpAgents() });
+    return Buffer.from(response.data);
   }
 
   private async prepareMediaMessage(mediaMessage: MediaMessage) {
@@ -3858,10 +3863,10 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     const audioBuffer = isURL(data.audio)
-      ? await this.downloadMediaStream(data.audio)
+      ? await this.downloadMediaBuffer(data.audio)
       : Buffer.from(data.audio, 'base64');
 
-    // seconds/waveform são calculados nativamente pelo Baileys rc13 (inclusive para URLs)
+    // Baileys computes seconds and waveform from the audio itself when they are missing.
     return await this.sendMessageWithTyping<AnyMessageContent>(
       data.number,
       {

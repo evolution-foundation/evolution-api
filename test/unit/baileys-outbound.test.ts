@@ -15,6 +15,8 @@ vi.mock('link-preview-js', () => ({
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
 
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
+import { configService } from '@config/env.config';
+import { prepareWAMessageMedia } from 'baileys';
 
 let cleanups: Array<() => unknown> = [];
 
@@ -41,6 +43,33 @@ async function startListener() {
   await once(server, 'listening');
   return { port: (server.address() as AddressInfo).port, connections: () => connections };
 }
+
+function allowPrivateNetwork() {
+  const get = configService.get.bind(configService);
+  vi.spyOn(configService, 'get').mockImplementation((key) =>
+    key === 'OUTBOUND' ? { ALLOW_PRIVATE_NETWORK: true } : get(key),
+  );
+}
+
+async function startMediaServer(size = 4096) {
+  let delivered = 0;
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('error', () => socket.destroy());
+    socket.write(`HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: ${size}\r\n\r\n`);
+    socket.end(Buffer.alloc(size, 1), () => (delivered += 1));
+  });
+  server.listen(0, '127.0.0.1');
+  cleanups.push(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await once(server, 'listening');
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/media`, delivered: () => delivered };
+}
+
+const jid = (n: number) => ['5511', String(900000000 + n)].join('') + '@s.whatsapp.net';
 
 function fakeService() {
   const service = Object.create(BaileysStartupService.prototype);
@@ -80,6 +109,44 @@ describe('Baileys media downloads', () => {
       }),
     ).rejects.toThrow(/private or internal/);
     expect(listener.connections()).toBe(0);
+  });
+});
+
+describe('media downloaded before sending', () => {
+  it('sends the same status media to every batch of recipients', async () => {
+    allowPrivateNetwork();
+    const media = await startMediaServer();
+    const service = fakeService();
+    const upload = async () => ({ mediaUrl: 'https://mmg.whatsapp.net/x', directPath: '/x' });
+    const sentLengths: number[] = [];
+    service.client.sendMessage = vi.fn(async (_jid: string, content: any) => {
+      const prepared: any = await prepareWAMessageMedia({ image: content.image } as any, { upload } as any);
+      sentLengths.push(Number(prepared.imageMessage.fileLength));
+      return { key: { id: 'status-id' } };
+    });
+
+    const status = await service.formatStatusMessage({
+      type: 'image',
+      content: media.url,
+      statusJidList: Array.from({ length: 25 }, (_, i) => jid(i)),
+    });
+    await service.sendMessage('status@broadcast', { status });
+
+    expect(sentLengths).toEqual([4096, 4096, 4096]);
+  });
+
+  it('finishes the download even when the send fails', async () => {
+    allowPrivateNetwork();
+    const media = await startMediaServer(8 * 1024 * 1024);
+    const service = fakeService();
+    service.sendMessageWithTyping = vi.fn(async () => {
+      throw new Error('number does not exist');
+    });
+
+    await expect(service.audioWhatsapp({ number: jid(1), audio: media.url, encoding: false })).rejects.toThrow(
+      'number does not exist',
+    );
+    await vi.waitFor(() => expect(media.delivered()).toBe(1), { timeout: 2000 });
   });
 });
 
