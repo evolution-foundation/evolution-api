@@ -314,6 +314,79 @@ describe('BaileysStartupService contract', () => {
     expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
   });
 
+  describe('pairing code', () => {
+    const qrEvent = (code: string) =>
+      vi.waitFor(
+        () => {
+          const call = emitMock.mock.calls.find(
+            ([e]: any[]) => e?.event === 'qrcode.updated' && e?.data?.qrcode?.code === code,
+          ) as any[] | undefined;
+          expect(call).toBeDefined();
+          return call[0].data.qrcode;
+        },
+        { timeout: 3000 },
+      );
+
+    beforeEach(() => {
+      service.phoneNumber = '5511999999999';
+    });
+
+    it('keeps the same pairing code while the QR codes rotate on the same socket', async () => {
+      socket.requestPairingCode = vi.fn().mockResolvedValueOnce('PAIR1111').mockResolvedValue('PAIR2222');
+
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      expect((await qrEvent('QR-1')).pairingCode).toBe('PAIR1111');
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+
+      expect((await qrEvent('QR-2')).pairingCode).toBe('PAIR1111');
+      expect(service.qrCode.pairingCode).toBe('PAIR1111');
+      expect(socket.requestPairingCode).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not ask again after WhatsApp refuses the code, and says why', async () => {
+      socket.requestPairingCode = vi.fn(async () => {
+        throw Object.assign(new Error('rate-overlimit'), { data: 429 });
+      });
+
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await qrEvent('QR-1');
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-2' } });
+
+      expect(await qrEvent('QR-2')).toEqual(
+        expect.objectContaining({ pairingCode: null, pairingCodeError: 'rate-overlimit' }),
+      );
+      expect(service.qrCode.pairingCodeError).toBe('rate-overlimit');
+      expect(socket.requestPairingCode).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not carry a refused code into a new socket', async () => {
+      socket.requestPairingCode = vi.fn(async () => {
+        throw new Error('rate-overlimit');
+      });
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await qrEvent('QR-1');
+      socket = fakeSocket();
+      socketRef.current = socket;
+
+      await service.connectToWhatsapp(service.phoneNumber);
+
+      expect(service.qrCode).toEqual(expect.objectContaining({ pairingCode: null, pairingCodeError: undefined }));
+    });
+
+    it('asks for a new code on a new socket', async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await qrEvent('QR-1');
+      socket = fakeSocket();
+      socket.requestPairingCode = vi.fn(async () => 'PAIR3333');
+      socketRef.current = socket;
+      await service.connectToWhatsapp('5511999999999');
+
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-9' } });
+
+      expect((await qrEvent('QR-9')).pairingCode).toBe('PAIR3333');
+    });
+  });
+
   describe('reconnection', () => {
     const close = async (statusCode: number) => {
       await socket.emitEvents({
