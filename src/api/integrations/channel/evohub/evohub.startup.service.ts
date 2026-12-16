@@ -4,6 +4,7 @@ import { PrismaRepository } from '@api/repository/repository.service';
 import { CacheService } from '@api/services/cache.service';
 import { ConfigService, EvolutionHub } from '@config/env.config';
 import { InternalServerErrorException } from '@exceptions';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import axios from 'axios';
 import { isURL } from 'class-validator';
 import EventEmitter2 from 'eventemitter2';
@@ -89,7 +90,7 @@ export class EvoHubStartupService extends BusinessStartupService {
 
       if (isFile === false) {
         if (isURL(mediaMessage.media)) {
-          const response = await axios.get(mediaMessage.media, { responseType: 'arraybuffer' });
+          const response = await axios.get(mediaMessage.media, { responseType: 'arraybuffer', ...publicHttpAgents() });
           const buffer = Buffer.from(response.data, 'base64');
           formData.append('file', buffer, {
             filename: mediaMessage.fileName || 'media',

@@ -24,6 +24,8 @@ describe('BaileysStartupService.productMessage', () => {
   it('sends a catalog product with the image URL and the business owner', async () => {
     const service = fakeService();
     const productImage = 'https://example.com/product.jpg';
+    const downloaded = Buffer.from('jpg');
+    service.downloadMediaBuffer = vi.fn(async () => downloaded);
 
     await service.productMessage({
       number,
@@ -36,12 +38,13 @@ describe('BaileysStartupService.productMessage', () => {
     });
 
     const [to, content] = service.sendMessageWithTyping.mock.calls[0];
+    expect(service.downloadMediaBuffer).toHaveBeenCalledWith(productImage);
     expect(to).toBe(number);
     expect(content).toEqual(
       expect.objectContaining({
         businessOwnerJid,
         product: expect.objectContaining({
-          productImage: { url: productImage },
+          productImage: downloaded,
           productId: '1234567890',
           title: 'Shirt',
           currencyCode: 'BRL',

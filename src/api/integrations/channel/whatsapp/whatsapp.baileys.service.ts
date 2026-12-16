@@ -94,6 +94,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
+import { publicHttpAgents, resolvePublicHost } from '@utils/outboundAddress';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -2627,6 +2628,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const previewData = (await getLinkPreview(url, {
         imagesPropertyType: 'og', // fetches only open-graph images
+        resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
         headers: {
           'user-agent': 'googlebot', // fetches with googlebot to prevent login pages
         },
@@ -3208,7 +3210,7 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     const productImage = /^https?:\/\//i.test(data.productImage)
-      ? { url: data.productImage }
+      ? await this.downloadMediaBuffer(data.productImage)
       : Buffer.from(data.productImage, 'base64');
 
     return await this.sendMessageWithTyping(
@@ -3291,14 +3293,14 @@ export class BaileysStartupService extends ChannelStartupService {
     }
     if (status.type === 'image') {
       return {
-        content: { image: { url: status.content }, caption: status.caption },
+        content: { image: await this.downloadMediaBuffer(status.content), caption: status.caption },
         option: { statusJidList: status.statusJidList },
       };
     }
 
     if (status.type === 'video') {
       return {
-        content: { video: { url: status.content }, caption: status.caption },
+        content: { video: await this.downloadMediaBuffer(status.content), caption: status.caption },
         option: { statusJidList: status.statusJidList },
       };
     }
@@ -3332,6 +3334,16 @@ export class BaileysStartupService extends ChannelStartupService {
     return statusSent;
   }
 
+  private async downloadMediaStream(url: string): Promise<{ stream: Readable }> {
+    const response = await axios.get(url, { responseType: 'stream', ...publicHttpAgents() });
+    return { stream: response.data };
+  }
+
+  private async downloadMediaBuffer(url: string): Promise<Buffer> {
+    const response = await axios.get(url, { responseType: 'arraybuffer', ...publicHttpAgents() });
+    return Buffer.from(response.data);
+  }
+
   private async prepareMediaMessage(mediaMessage: MediaMessage) {
     try {
       const type = mediaMessage.mediatype === 'ptv' ? 'video' : mediaMessage.mediatype;
@@ -3340,7 +3352,7 @@ export class BaileysStartupService extends ChannelStartupService {
       if (mediaMessage.mediatype === 'image') {
         let imageBuffer: Buffer;
         if (isURL(mediaMessage.media)) {
-          let config: any = { responseType: 'arraybuffer' };
+          let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
           if (this.localProxy?.enabled) {
             config = {
@@ -3366,7 +3378,7 @@ export class BaileysStartupService extends ChannelStartupService {
         mediaMessage.mimetype = 'image/jpeg';
       } else {
         mediaInput = isURL(mediaMessage.media)
-          ? { url: mediaMessage.media }
+          ? await this.downloadMediaStream(mediaMessage.media)
           : Buffer.from(mediaMessage.media, 'base64');
       }
 
@@ -3401,7 +3413,7 @@ export class BaileysStartupService extends ChannelStartupService {
         mimetype = mimeTypes.lookup(mediaMessage.fileName);
 
         if (!mimetype && isURL(mediaMessage.media)) {
-          let config: any = { responseType: 'arraybuffer' };
+          let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
           if (this.localProxy?.enabled) {
             config = {
@@ -3502,7 +3514,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        let config: any = { responseType: 'arraybuffer' };
+        let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
         if (this.localProxy?.enabled) {
           config = {
@@ -3743,7 +3755,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        const config: any = { responseType: 'stream' };
+        const config: any = { responseType: 'stream', ...publicHttpAgents() };
 
         const response = await axios.get(url, config);
         inputAudioStream = response.data.pipe(new PassThrough());
@@ -3850,9 +3862,11 @@ export class BaileysStartupService extends ChannelStartupService {
       }
     }
 
-    const audioBuffer = isURL(data.audio) ? { url: data.audio } : Buffer.from(data.audio, 'base64');
+    const audioBuffer = isURL(data.audio)
+      ? await this.downloadMediaBuffer(data.audio)
+      : Buffer.from(data.audio, 'base64');
 
-    // seconds/waveform são calculados nativamente pelo Baileys rc13 (inclusive para URLs)
+    // Baileys computes seconds and waveform from the audio itself when they are missing.
     return await this.sendMessageWithTyping<AnyMessageContent>(
       data.number,
       {
@@ -5154,7 +5168,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        let config: any = { responseType: 'arraybuffer' };
+        let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
         if (this.localProxy?.enabled) {
           config = {
@@ -5553,7 +5567,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        let config: any = { responseType: 'arraybuffer' };
+        let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
         if (this.localProxy?.enabled) {
           config = {

@@ -21,6 +21,7 @@ import { InstanceDto } from '@api/dto/instance.dto';
 import { Query } from '@api/repository/repository.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { Contact, Message, MessageUpdate } from '@prisma/client';
+import { assertPublicMediaUrl } from '@utils/outboundAddress';
 
 export class ChatController {
   constructor(private readonly waMonitor: WAMonitoringService) {}
@@ -114,6 +115,7 @@ export class ChatController {
   }
 
   public async updateProfilePicture({ instanceName }: InstanceDto, data: ProfilePictureDto) {
+    await assertPublicMediaUrl(data.picture);
     return await this.waMonitor.waInstances[instanceName].updateProfilePicture(data.picture);
   }
 
