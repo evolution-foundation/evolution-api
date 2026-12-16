@@ -94,6 +94,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -3340,7 +3341,7 @@ export class BaileysStartupService extends ChannelStartupService {
       if (mediaMessage.mediatype === 'image') {
         let imageBuffer: Buffer;
         if (isURL(mediaMessage.media)) {
-          let config: any = { responseType: 'arraybuffer' };
+          let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
           if (this.localProxy?.enabled) {
             config = {
@@ -3401,7 +3402,7 @@ export class BaileysStartupService extends ChannelStartupService {
         mimetype = mimeTypes.lookup(mediaMessage.fileName);
 
         if (!mimetype && isURL(mediaMessage.media)) {
-          let config: any = { responseType: 'arraybuffer' };
+          let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
           if (this.localProxy?.enabled) {
             config = {
@@ -3502,7 +3503,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        let config: any = { responseType: 'arraybuffer' };
+        let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
         if (this.localProxy?.enabled) {
           config = {
@@ -3743,7 +3744,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        const config: any = { responseType: 'stream' };
+        const config: any = { responseType: 'stream', ...publicHttpAgents() };
 
         const response = await axios.get(url, config);
         inputAudioStream = response.data.pipe(new PassThrough());
@@ -5154,7 +5155,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        let config: any = { responseType: 'arraybuffer' };
+        let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
         if (this.localProxy?.enabled) {
           config = {
@@ -5553,7 +5554,7 @@ export class BaileysStartupService extends ChannelStartupService {
         parsedURL.searchParams.set('timestamp', timestamp.toString());
         const url = parsedURL.toString();
 
-        let config: any = { responseType: 'arraybuffer' };
+        let config: any = { responseType: 'arraybuffer', ...publicHttpAgents() };
 
         if (this.localProxy?.enabled) {
           config = {

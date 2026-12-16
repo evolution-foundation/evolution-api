@@ -1,3 +1,5 @@
+import { isIPv6 } from 'node:net';
+
 import { InstanceDto } from '@api/dto/instance.dto';
 import { ProxyDto } from '@api/dto/proxy.dto';
 import { WAMonitoringService } from '@api/services/monitor.service';
@@ -5,6 +7,7 @@ import { ProxyService } from '@api/services/proxy.service';
 import { Logger } from '@config/logger.config';
 import { BadRequestException, NotFoundException } from '@exceptions';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
+import { resolvePublicHost } from '@utils/outboundAddress';
 import axios from 'axios';
 
 const logger = new Logger('ProxyController');
@@ -47,10 +50,13 @@ export class ProxyController {
   }
 
   public async testProxy(proxy: ProxyDto) {
+    const address = await resolvePublicHost(proxy.host);
+    const testedProxy = { ...proxy, host: isIPv6(address) ? `[${address}]` : address };
+
     try {
       const serverIp = await axios.get('https://icanhazip.com/');
       const response = await axios.get('https://icanhazip.com/', {
-        httpsAgent: makeProxyAgent(proxy),
+        httpsAgent: makeProxyAgent(testedProxy),
       });
 
       const result = response?.data !== serverIp?.data;
