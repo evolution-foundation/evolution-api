@@ -60,6 +60,7 @@ import {
 } from '@api/dto/sendMessage.dto';
 import { waitForChatwootDelivery } from '@api/integrations/channel/whatsapp/whatsapp-ingest-delivery';
 import {
+  ownerReadRunner,
   WHATSAPP_INGEST_CHATWOOT_WAIT_MS,
   WHATSAPP_MEDIA_DOWNLOAD_TIMED_OUT,
   WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS,
@@ -92,7 +93,10 @@ import {
 import { outboundMediaPrefetch } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-outbound-media-prefetch';
 import {
   buildWhatsAppReadCursor,
-  selectWhatsAppOwnerReadTimestamps,
+  newestOwnerReadRow,
+  OwnerReadRow,
+  selectOwnerReadRows,
+  selectWhatsAppOwnerGroupReads,
 } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-read-state';
 import * as s3Service from '@api/integrations/storage/s3/libs/minio.server';
 import { ProviderFiles } from '@api/provider/sessions';
@@ -2036,23 +2040,24 @@ export class BaileysStartupService extends ChannelStartupService {
                 const { remoteJid } = received.key;
                 const timestamp = msg.messageTimestamp;
                 const fromMe = received.key.fromMe.toString();
-                const messageKey = `${remoteJid}_${timestamp}_${fromMe}`;
+                const messageKey = this.messageSecondKey(remoteJid, timestamp, fromMe);
 
                 const cachedTimestamp = await this.baileysCache.get(messageKey);
 
-                if (!cachedTimestamp) {
+                if (!received.key.fromMe && msg.status === status[4]) {
+                  // Arrived already read: it names itself.
+                  this.logger.log(`Update readed messages ${remoteJid} - ${timestamp}`);
+                  await this.applyOwnerRead([msg as unknown as OwnerReadRow], remoteJid, timestamp);
+                } else if (!cachedTimestamp) {
                   if (!received.key.fromMe) {
                     if (msg.status === status[3]) {
                       this.logger.log(`Update not read messages ${remoteJid}`);
                       await this.updateChatUnreadMessages(remoteJid);
-                    } else if (msg.status === status[4]) {
-                      this.logger.log(`Update readed messages ${remoteJid} - ${timestamp}`);
-                      await this.updateMessagesReadedByTimestamp(remoteJid, timestamp);
                     }
                   } else {
                     // is send message by me
                     this.logger.log(`Update readed messages ${remoteJid} - ${timestamp}`);
-                    await this.updateMessagesReadedByTimestamp(remoteJid, timestamp);
+                    await this.applyOwnReplyRead(remoteJid, timestamp);
                   }
 
                   await this.baileysCache.set(messageKey, true, this.MESSAGE_CACHE_TTL_SECONDS);
@@ -2198,6 +2203,8 @@ export class BaileysStartupService extends ChannelStartupService {
       const readChatToUpdate: Record<string, true> = {}; // {remoteJid: true}
       // MessageUpdate rows of this event, written in one statement at the end.
       const messageUpdates: any[] = [];
+      // Messages the phone owner read, per chat: one read of each chat, after the loop.
+      const ownerReads = new Map<string, { rows: OwnerReadRow[]; readTimestamp: number }>();
 
       for await (const { key, update } of args) {
         if (settings?.groupsIgnore && key.remoteJid?.includes('@g.us')) {
@@ -2319,13 +2326,23 @@ export class BaileysStartupService extends ChannelStartupService {
             const searchId = originalMessageId || key.id;
 
             // Only the columns the receipt needs: SELECT * detoasted the whole message JSON.
+            // An id can repeat in another chat, so a read takes the rows of its own chat.
             const messages = (await this.prismaRepository.$queryRaw`
-              SELECT id, status, "messageTimestamp" FROM "Message"
+              SELECT id, status, "messageTimestamp", "key", "chatwootMessageId", "chatwootConversationId" FROM "Message"
               WHERE "instanceId" = ${this.instanceId}
               AND "key"->>'id' = ${searchId}
-              LIMIT 1
+              LIMIT 5
             `) as any[];
             findMessage = messages[0] || null;
+
+            if (messages.length && status[update.status] === status[4] && !key.fromMe && key.remoteJid) {
+              const rows = await this.ownerReadRowsOfChat(messages, key.remoteJid);
+              const read = ownerReads.get(key.remoteJid) ?? { rows: [], readTimestamp: 0 };
+              read.rows.push(...rows);
+              read.readTimestamp = Math.max(read.readTimestamp, Number(update.messageTimestamp) || 0);
+              ownerReads.set(key.remoteJid, read);
+              findMessage = rows[0] ?? findMessage;
+            }
 
             if (!findMessage?.id) {
               this.logger.warn(`Original message not found for update. Skipping. Key: ${JSON.stringify(key)}`);
@@ -2355,28 +2372,17 @@ export class BaileysStartupService extends ChannelStartupService {
             if (!key.fromMe && key.remoteJid) {
               readChatToUpdate[key.remoteJid] = true;
 
-              const { remoteJid } = key;
-              const timestamp = findMessage.messageTimestamp;
-              const fromMe = key.fromMe.toString();
-              const messageKey = `${remoteJid}_${timestamp}_${fromMe}`;
+              if (status[update.status] !== status[4]) {
+                const messageKey = this.messageSecondKey(key.remoteJid, findMessage.messageTimestamp, 'false');
 
-              const cachedTimestamp = await this.baileysCache.get(messageKey);
-
-              if (!cachedTimestamp) {
-                if (status[update.status] === status[4]) {
-                  this.logger.log(`Update as read in message.update ${remoteJid} - ${timestamp}`);
-                  await this.updateMessagesReadedByTimestamp(remoteJid, timestamp);
-                  await this.baileysCache.set(messageKey, true, this.MESSAGE_CACHE_TTL_SECONDS);
+                if (!(await this.baileysCache.get(messageKey))) {
+                  await this.prismaRepository.message.update({
+                    where: { id: findMessage.id },
+                    data: { status: status[update.status] },
+                  });
+                } else {
+                  this.logger.info(`Update message status duplicated ignored in message.update: ${messageKey}`);
                 }
-
-                await this.prismaRepository.message.update({
-                  where: { id: findMessage.id },
-                  data: { status: status[update.status] },
-                });
-              } else {
-                this.logger.info(
-                  `Update readed messages duplicated ignored in message.update [avoid deadlock]: ${messageKey}`,
-                );
               }
             }
           }
@@ -2426,6 +2432,11 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
+      await Promise.all(
+        [...ownerReads].map(([remoteJid, { rows, readTimestamp }]) =>
+          this.applyOwnerRead(rows, remoteJid, readTimestamp, readChatToUpdate),
+        ),
+      );
       await Promise.all(Object.keys(readChatToUpdate).map((remoteJid) => this.updateChatUnreadMessages(remoteJid)));
     },
   };
@@ -2703,12 +2714,31 @@ export class BaileysStartupService extends ChannelStartupService {
         if (events['message-receipt.update']) {
           await step('message-receipt.update', async () => {
             const payload = events['message-receipt.update'] as MessageUserReceiptUpdate[];
-            const remotesJidMap = selectWhatsAppOwnerReadTimestamps(payload);
 
             await Promise.all(
-              Object.keys(remotesJidMap).map(async (remoteJid) =>
-                this.updateMessagesReadedByTimestamp(remoteJid, remotesJidMap[remoteJid]),
-              ),
+              selectWhatsAppOwnerGroupReads(payload).map(async ({ remoteJid, messageIds, readTimestamp }) => {
+                const named = (await this.prismaRepository.$queryRaw`
+                  SELECT id, status, "messageTimestamp", "key", "chatwootMessageId", "chatwootConversationId"
+                  FROM "Message"
+                  WHERE "instanceId" = ${this.instanceId}
+                  AND "key"->>'id' = ANY(${messageIds}::text[])
+                `) as OwnerReadRow[];
+                const rows = await this.ownerReadRowsOfChat(named, remoteJid);
+                // Counts how often a group read names a message EVO never stored.
+                if (rows.length < messageIds.length && !this.localSettings.groupsIgnore)
+                  this.logger.info(
+                    JSON.stringify({
+                      event: 'whatsapp_group_read_unstored',
+                      instanceId: this.instanceId,
+                      named: messageIds.length,
+                      stored: rows.length,
+                    }),
+                  );
+                // None stored (undecryptable, for example): the named time is unknown, so the
+                // read covers everything up to itself, as before, instead of getting lost.
+                if (rows.length) await this.applyOwnerRead(rows, remoteJid, readTimestamp);
+                else await this.applyReadUpTo(remoteJid, readTimestamp + 1, readTimestamp);
+              }),
             );
           });
         }
@@ -6361,48 +6391,119 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
-  private async updateMessagesReadedByTimestamp(remoteJid: string, timestamp?: number): Promise<number> {
-    if (timestamp === undefined || timestamp === null) return 0;
-
-    // Use raw SQL to avoid JSON path issues
-    const result = await this.prismaRepository.$executeRaw`
-      UPDATE "Message"
-      SET "status" = ${status[4]}
-      WHERE "instanceId" = ${this.instanceId}
-      AND "key"->>'remoteJid' = ${remoteJid}
-      AND ("key"->>'fromMe')::boolean = false
-      AND "messageTimestamp" <= ${timestamp}
-      AND ("status" IS NULL OR "status" = ${status[3]})
-    `;
-
-    if (result) {
-      if (result > 0) {
-        this.updateChatUnreadMessages(remoteJid);
-      }
-    }
-
-    await this.forwardChatwootOwnerRead(remoteJid, timestamp);
-
-    return result || 0;
+  /** One second of a chat: its unread recount runs once, not once per message. */
+  private messageSecondKey(remoteJid: string, timestamp: number, fromMe: string): string {
+    return `${this.instanceId}_${remoteJid}_${timestamp}_${fromMe}`;
   }
 
-  private async forwardChatwootOwnerRead(remoteJid: string, readTimestamp: number): Promise<void> {
+  private ownerReadRowsOfChat(rows: OwnerReadRow[], remoteJid: string): Promise<OwnerReadRow[]> {
+    return selectOwnerReadRows(rows, remoteJid, async (lid) => {
+      const phoneJid = await this.resolvePhoneJidForLid(lid);
+      return phoneJid ? jidNormalizedUser(phoneJid) : null;
+    });
+  }
+
+  /**
+   * The phone owner read these stored messages of one chat. The read covers them and
+   * older ones, never another message: the time of the read says nothing about what
+   * was on the screen. `recount` collects the chats whose counter the caller renews.
+   */
+  private async applyOwnerRead(
+    rows: OwnerReadRow[],
+    remoteJid: string,
+    readTimestamp: number,
+    recount?: Record<string, true>,
+  ): Promise<void> {
+    const newest = newestOwnerReadRow(rows);
+    if (!newest) return;
+
+    // The stored chat id can differ from the receipt's (LID and phone id of one client).
+    const storedChats = [...new Set(rows.map((row) => row.key.remoteJid))];
+    for (const storedJid of storedChats) {
+      const ids = rows.filter((row) => row.key.remoteJid === storedJid).map((row) => row.id);
+      const updated = await this.updateMessagesReadBefore(storedJid, newest.messageTimestamp, ids);
+      if (recount) recount[storedJid] = true;
+      else if (updated) void this.updateChatUnreadMessages(storedJid);
+    }
+
+    await this.forwardChatwootOwnerRead({
+      remoteJid,
+      storedJid: newest.key.remoteJid,
+      readTimestamp: readTimestamp || newest.messageTimestamp,
+      before: newest.messageTimestamp,
+      named: newest,
+    });
+  }
+
+  /**
+   * A reply from the phone names no message, so it covers those of earlier seconds only.
+   * Chatwoot tells a person's reply from an automatic one by the reply's own time.
+   */
+  private applyOwnReplyRead(remoteJid: string, replyTimestamp: number): Promise<void> {
+    return this.applyReadUpTo(remoteJid, replyTimestamp, replyTimestamp);
+  }
+
+  /** A read that names no stored message: covers those sent before `before`. */
+  private async applyReadUpTo(remoteJid: string, before: number, readTimestamp: number): Promise<void> {
+    const updated = await this.updateMessagesReadBefore(remoteJid, before);
+    if (updated) void this.updateChatUnreadMessages(remoteJid);
+    await this.forwardChatwootOwnerRead({ remoteJid, storedJid: remoteJid, readTimestamp, before });
+  }
+
+  /** Marks incoming messages sent before `timestamp`, and the named ones, as read. */
+  private async updateMessagesReadBefore(
+    remoteJid: string,
+    timestamp: number,
+    namedIds: string[] = [],
+  ): Promise<number> {
+    let updated = 0;
+    await ownerReadRunner.run(`${this.instanceId}|${remoteJid}`, async () => {
+      // Use raw SQL to avoid JSON path issues
+      updated = await this.prismaRepository.$executeRaw`
+        UPDATE "Message"
+        SET "status" = ${status[4]}
+        WHERE "instanceId" = ${this.instanceId}
+        AND "key"->>'remoteJid' = ${remoteJid}
+        AND ("key"->>'fromMe')::boolean = false
+        AND "messageTimestamp" <= ${timestamp}
+        AND ("messageTimestamp" < ${timestamp} OR "id" = ANY(${namedIds}::text[]))
+        AND ("status" IS NULL OR "status" = ${status[3]})
+      `;
+    });
+    return updated;
+  }
+
+  /**
+   * Tells Chatwoot the newest message this read covers: the named one, or the newest
+   * older one Chatwoot knows while the named one has no Chatwoot id yet.
+   */
+  private async forwardChatwootOwnerRead(read: {
+    remoteJid: string;
+    storedJid: string;
+    readTimestamp: number;
+    before: number;
+    named?: OwnerReadRow;
+  }): Promise<void> {
     const chatwoot = this.configService.get<Chatwoot>('CHATWOOT');
     if (!chatwoot.ENABLED || !chatwoot.READ_STATE_INGRESS_TOKEN || !this.localChatwoot?.enabled) return;
 
-    const messages = (await this.prismaRepository.$queryRaw`
-      SELECT "chatwootMessageId", "chatwootConversationId"
-      FROM "Message"
-      WHERE "instanceId" = ${this.instanceId}
-      AND "key"->>'remoteJid' = ${remoteJid}
-      AND ("key"->>'fromMe')::boolean = false
-      AND "messageTimestamp" <= ${readTimestamp}
-      AND "chatwootMessageId" IS NOT NULL
-      AND "chatwootConversationId" IS NOT NULL
-      ORDER BY "messageTimestamp" DESC, "chatwootMessageId" DESC
-      LIMIT 1
-    `) as { chatwootMessageId: number; chatwootConversationId: number }[];
-    const message = messages[0];
+    const { remoteJid, readTimestamp, named } = read;
+    let message: Pick<OwnerReadRow, 'chatwootMessageId' | 'chatwootConversationId'> | undefined = named;
+    if (!message?.chatwootMessageId || !message.chatwootConversationId) {
+      const messages = (await this.prismaRepository.$queryRaw`
+        SELECT "chatwootMessageId", "chatwootConversationId"
+        FROM "Message"
+        WHERE "instanceId" = ${this.instanceId}
+        AND "key"->>'remoteJid' = ${read.storedJid}
+        AND ("key"->>'fromMe')::boolean = false
+        AND "messageTimestamp" < ${read.before}
+        AND "chatwootMessageId" IS NOT NULL
+        AND "chatwootConversationId" IS NOT NULL
+        ORDER BY "messageTimestamp" DESC, "chatwootMessageId" DESC
+        LIMIT 1
+      `) as { chatwootMessageId: number; chatwootConversationId: number }[];
+      message = messages[0];
+    }
     if (!message) return;
 
     const sourceCursor = buildWhatsAppReadCursor({

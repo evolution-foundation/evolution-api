@@ -5,11 +5,11 @@ import {
   CHATWOOT_READ_STATE_HEADER,
   buildExternalReadRequest,
   buildWhatsAppReadCursor,
-  selectWhatsAppOwnerReadTimestamps,
+  selectWhatsAppOwnerGroupReads,
 } from '../src/api/integrations/chatbot/chatwoot/utils/chatwoot-read-state';
 
-test('selects only self-device group reads and keeps the latest timestamp', () => {
-  const timestamps = selectWhatsAppOwnerReadTimestamps([
+test('selects only self-device group reads and keeps the named messages and the latest time', () => {
+  const reads = selectWhatsAppOwnerGroupReads([
     {
       key: { remoteJid: '120363@g.us', id: 'incoming-1', fromMe: false },
       receipt: { readTimestamp: 100, userJid: 'owner@s.whatsapp.net' },
@@ -28,7 +28,9 @@ test('selects only self-device group reads and keeps the latest timestamp', () =
     },
   ]);
 
-  assert.deepEqual(timestamps, { '120363@g.us': 120 });
+  assert.deepEqual(reads, [
+    { remoteJid: '120363@g.us', messageIds: ['incoming-1', 'incoming-2'], readTimestamp: 120 },
+  ]);
 });
 
 test('builds a stable WhatsApp cursor and dedicated-token-only request', () => {

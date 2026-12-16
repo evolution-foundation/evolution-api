@@ -51,6 +51,30 @@ export const whatsappIngestRunner = new KeyedSerialRunner({
     ),
 });
 
+/** How long one read update of a chat may hold the next one back. */
+const OWNER_READ_TIMEOUT_MS = 30_000;
+
+/**
+ * Multi-row read updates of "Message", one at a time per chat. Two of them at once
+ * lock the same rows in different orders and deadlock (40P01). Separate from the
+ * ingest lanes: a read must not wait for a slow message.
+ */
+export const ownerReadRunner = new KeyedSerialRunner({
+  timeoutMs: OWNER_READ_TIMEOUT_MS,
+  onError: (key, error) =>
+    logger.error(
+      JSON.stringify({
+        event: 'whatsapp_owner_read_update_failed',
+        ...ingestLaneLogFields(key),
+        errorClass: error instanceof Error ? error.name : 'Error',
+      }),
+    ),
+  onTimeout: ({ key, elapsedMs }) =>
+    logger.error(
+      JSON.stringify({ event: 'whatsapp_owner_read_update_timeout', ...ingestLaneLogFields(key), elapsedMs }),
+    ),
+});
+
 export function reportStalledIngestLanes(runner = whatsappIngestRunner, minAgeMs = WHATSAPP_INGEST_STALL_REPORT_MS) {
   const stalls = runner.stalled(minAgeMs);
   if (!stalls.length) return 0;

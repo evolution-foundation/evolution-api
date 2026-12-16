@@ -2,7 +2,8 @@
 
 `forwardChatwootOwnerRead` in `whatsapp.baileys.service.ts` runs on every chat
 the phone owner reads (each inbound read of our side). It asks for the newest
-incoming message of that chat that already has a Chatwoot id:
+incoming message of that chat that already has a Chatwoot id (since 2026-12-16 only
+for own replies and for named messages without Chatwoot ids, with `<` instead of `<=`):
 
 ```sql
 SELECT "chatwootMessageId", "chatwootConversationId" FROM "Message"

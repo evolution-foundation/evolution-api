@@ -1538,3 +1538,33 @@ A loaded non-Baileys channel opts out. The legacy synchronous path
 (`CHATWOOT_OUTBOUND_ASYNC_ENABLED=false`) still sends one message per
 attachment. Removal: turn the flag off, drain retained album rows, then drop
 the album planning block and the `payload.album` send branch.
+
+## 2026-12-16 — A phone read covers the messages it names
+
+When staff read a chat on the phone, WhatsApp sends a receipt that names message
+ids. EVO resolves them to its own rows and tells Chatwoot the newest named message.
+The read covers that message and older ones, never another one; when it is unclear
+which message was read, the chat stays unread.
+
+- Receipts (`messages.update` for direct chats, `message-receipt.update` for
+  groups): one row update and at most one Chatwoot call per chat and event. The
+  time of the read goes into the cursor only (one exception, last paragraph).
+- The receipt and the row can call one client by LID or by phone id. A row counts
+  when its chat id, its stored `remoteJidAlt` or the LID-phone mapping matches.
+- A reply typed on the phone names nothing, so it covers messages of earlier
+  seconds. Its cursor keeps the reply's own time: Chatwoot's
+  `AutomatedReplyReadFilter` uses it to ignore automatic replies.
+- A receipt is forwarded even if EVO's row is already `READ`: an automatic reply
+  sets that status, while Chatwoot ignores the read.
+- `<instance>_<chat>_<second>_<fromMe>` (5 minutes) now only saves repeated unread
+  recounts and the same-second repeat of an own reply. Deadlocks of overlapping
+  multi-row updates (40P01) are prevented by `ownerReadRunner`, one update at a
+  time per chat. `tests/whatsapp-owner-read-postgres.test.ts` shows both.
+
+Not covered: a read that arrives before the message row or its Chatwoot ids are
+stored. Without the row nothing is sent; without the ids the newest older message
+that has them is sent. A group read that names only messages EVO never stored (for
+example undecryptable ones) still covers everything up to the time of the read, the
+old rule; `whatsapp_group_read_unstored` counts receipts with such names (`stored: 0`
+is that case), to decide whether it can be tightened. Polls and reactions are stored, so a read of them covers
+the older messages.

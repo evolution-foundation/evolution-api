@@ -186,9 +186,10 @@ test('real PostgreSQL preserves read boundaries and instance ownership for direc
       CREATE TABLE "Message" (id text PRIMARY KEY,"instanceId" text NOT NULL,key jsonb,"messageTimestamp" integer,status varchar(30));`);
     const ast = ts.createSourceFile('channel.ts', baileysSource, ts.ScriptTarget.Latest, true);
     const klass = ast.statements.find(ts.isClassDeclaration)!;
-    const methods = ['updateChatUnreadMessages', 'updateMessagesReadedByTimestamp'].map(name =>
+    const methods = ['updateChatUnreadMessages', 'updateMessagesReadBefore'].map(name =>
       klass.members.find(m => m.name?.getText(ast) === name)!.getText(ast)).join('\n');
-    const Subject = load(`export class Subject {${methods}}`, {}, { status: { 3: 'DELIVERY_ACK', 4: 'READ' } }).Subject;
+    const Subject = load(`export class Subject {${methods}}`, {}, { status: { 3: 'DELIVERY_ACK', 4: 'READ' },
+      ownerReadRunner: { run: (_key: string, task: () => Promise<void>) => task() } }).Subject;
     for (const [peerNumber, peer] of ['synthetic@s.whatsapp.net', '120363000000000000@g.us'].entries()) {
       const prefix = String(peerNumber);
       await admin.query('INSERT INTO "Chat" (id,"instanceId","remoteJid","unreadMessages") VALUES($1,$2,$3,9),($4,$5,$3,0)', [prefix+'A','A',peer,prefix+'B','B']);
@@ -200,21 +201,15 @@ test('real PostgreSQL preserves read boundaries and instance ownership for direc
         'INSERT INTO "Message" (id,"instanceId",key,"messageTimestamp",status) VALUES($1,$2,$3::jsonb,$4,$5)',
         [prefix+id, instanceId, JSON.stringify({ remoteJid: peer, fromMe }), timestamp, state]);
       const subject = new Subject(); subject.instanceId = 'B'; subject.prismaRepository = db;
-      const refreshed: Promise<number>[] = [];
       const refresh = subject.updateChatUnreadMessages.bind(subject);
-      subject.updateChatUnreadMessages = (jid: string) => { const promise = refresh(jid); refreshed.push(promise); return promise; };
-      const forwards: unknown[] = [];
-      subject.forwardChatwootOwnerRead = async (...args: unknown[]) => { forwards.push(args); };
       assert.equal(await refresh(peer), 2);
-      assert.equal(await subject.updateMessagesReadedByTimestamp(peer, undefined), 0);
-      assert.equal(await subject.updateMessagesReadedByTimestamp(peer, 20), 2);
-      await Promise.all(refreshed);
+      assert.equal(await subject.updateMessagesReadBefore(peer, 10), 0, 'an unnamed message of the same second stays');
+      assert.equal(await subject.updateMessagesReadBefore(peer, 20, [prefix + 'boundary']), 2);
       const states = (await admin.query('SELECT id,status FROM "Message" WHERE id LIKE $1 ORDER BY id',[prefix+'%'])).rows;
       assert.deepEqual(states.filter(x => x.status === 'READ').map(x => x.id).sort(), [prefix+'null',prefix+'boundary',prefix+'read'].sort());
       assert.equal(await refresh(peer), 1);
       const chats = (await admin.query('SELECT "instanceId","unreadMessages" FROM "Chat" WHERE "remoteJid"=$1 ORDER BY "instanceId"',[peer])).rows;
       assert.deepEqual(chats, [{ instanceId:'A',unreadMessages:9 },{ instanceId:'B',unreadMessages:1 }]);
-      assert.equal(forwards.length, 1);
     }
   } finally { await db.$disconnect(); await admin.query('DROP TABLE IF EXISTS "Message","Chat"'); await admin.end(); }
 });
