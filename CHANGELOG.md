@@ -1,3 +1,15 @@
+# 2.4.0 (2026-12-17)
+
+Versão estável da linha 2.4. Reúne `2.4.0-rc1`, `2.4.0-rc2` e `2.4.0-rc3`, detalhadas nas seções abaixo, sem mudança de código depois da `2.4.0-rc3`. A imagem é `evoapicloud/evolution-api:v2.4.0`.
+
+### Upgrade a partir da 2.3.x
+
+- **Licença obrigatória.** Sem ativação, as rotas de negócio respondem `503 LICENSE_REQUIRED`. `/license/*`, `/manager`, `/health`, `/server/ok` e `/ws` continuam abertas. No boot, a ativação segue esta ordem: licença já salva no banco; `AUTHENTICATION_API_KEY` aceita como chave de licença; `EVOLUTION_OPERATOR_EMAIL`, quando o servidor de licenciamento aceita o e-mail; por fim, registro pelo navegador em `/manager/login`. O passo a passo está na seção `2.4.0-rc1`.
+- **Migrations de banco.** A imagem Docker roda `npm run db:deploy` ao subir. Sem Docker, rode `npm run db:deploy` antes de iniciar: sem a tabela `RuntimeConfig`, o serviço para com um aviso. Os índices de `Message` podem demorar em bases grandes (veja as notas da `2.4.0-rc3`).
+- **Valem também as notas da `2.4.0-rc3`:** proxy e mídia por URL em rede interna passam a ser recusados (`OUTBOUND_ALLOW_PRIVATE_NETWORK=true` libera), as variáveis `*_GROUP_UPDATE` viram `*_GROUPS_UPDATE` e quem lê token ou segredos pelo `fetchInstances` precisa de `AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES=true`.
+
+---
+
 # 2.4.0-rc3 (2026-12-17)
 
 Estabilização sobre `2.4.0-rc2`, com o que entrou na `develop` desde maio: Baileys 7.2.0, correções de segurança, o lote de PRs da comunidade revisado em dezembro e a base de testes automatizados.
@@ -74,7 +86,7 @@ Estabilização sobre `2.4.0-rc1`. Sem mudanças de banco nem de contrato HTTP �
 
 ---
 
-# 2.4.0 (2026-05-06)
+# 2.4.0-rc1 (2026-05-06)
 
 ### ⚠️ BREAKING CHANGE — License activation is now required
 
