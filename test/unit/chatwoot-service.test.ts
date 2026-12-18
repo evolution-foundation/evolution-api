@@ -94,6 +94,32 @@ describe('ChatwootService.createContact', () => {
     expect(client.contacts.create.mock.calls[0][0].data).not.toHaveProperty('phone_number');
     expect(client.contacts.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ identifier: lid }));
   });
+
+  it('gives its custom attributes to the contact that already existed when Chatwoot refuses a duplicate (422)', async () => {
+    const { service, client } = buildService();
+    client.contacts.create.mockRejectedValue({ status: 422 });
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({ id: 5, name: 'Maria', identifier: lid });
+
+    const contact = await service.createContact(instance, lid.split('@')[0], 7, false, 'Maria', null, lid, {
+      whatsapp_username: '@maria.s',
+    });
+
+    expect(contact).toEqual(expect.objectContaining({ id: 5 }));
+    expect(client.contacts.update).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 5, data: { custom_attributes: { whatsapp_username: '@maria.s' } } }),
+    );
+  });
+
+  it('does not update the contact that already existed when there are no custom attributes', async () => {
+    const { service, client } = buildService();
+    client.contacts.create.mockRejectedValue({ status: 422 });
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({ id: 5, name: 'Maria', identifier: lid });
+
+    const contact = await service.createContact(instance, lid.split('@')[0], 7, false, 'Maria', null, lid);
+
+    expect(contact).toEqual(expect.objectContaining({ id: 5 }));
+    expect(client.contacts.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('ChatwootService.createConversation', () => {
@@ -380,5 +406,134 @@ describe('ChatwootService bot contact', () => {
       expect.objectContaining({ conversationId: 5, data: { status: 'open' } }),
     );
     expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
+  });
+});
+
+describe('ChatwootService.createConversation, the WhatsApp username', () => {
+  const fromUsernameUser = (pushName?: string) => ({
+    key: { id: 'LID-U', remoteJid: lid, fromMe: false, addressingMode: 'lid', remoteJidUsername: 'maria.s' },
+    pushName,
+  });
+
+  it('names a new contact by its username when it has no profile name, and keeps the username in the contact', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue(null);
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ name: '@maria.s', custom_attributes: { whatsapp_username: '@maria.s' } }),
+    );
+  });
+
+  it('keeps the profile name of a new contact, with the username next to it', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue(null);
+
+    await service.createConversation(instance, fromUsernameUser('Maria'));
+
+    expect(client.contacts.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ name: 'Maria', custom_attributes: { whatsapp_username: '@maria.s' } }),
+    );
+  });
+
+  it('adds the username to an existing contact named by its id', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({
+      id: 5,
+      name: lid.split('@')[0],
+      identifier: lid,
+      custom_attributes: { plan: 'gold' },
+    });
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 5,
+        data: expect.objectContaining({ name: '@maria.s', custom_attributes: { whatsapp_username: '@maria.s' } }),
+      }),
+    );
+  });
+
+  it('renames an existing contact whose name is only digits other than its id, such as its former LID', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContact').mockResolvedValue({
+      id: 5,
+      name: lid.split('@')[0],
+      identifier: phoneJid,
+      custom_attributes: {},
+    });
+
+    await service.createConversation(instance, {
+      key: { id: 'PN-U', remoteJid: phoneJid, fromMe: false, remoteJidUsername: 'maria.s' },
+    });
+
+    expect(client.contacts.update).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 5, data: expect.objectContaining({ name: '@maria.s' }) }),
+    );
+  });
+
+  it('leaves that contact alone on a message without a username', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContact').mockResolvedValue({ id: 5, name: lid.split('@')[0], identifier: phoneJid });
+
+    await service.createConversation(instance, { key: { id: 'PN-1', remoteJid: phoneJid, fromMe: false } });
+
+    expect(client.contacts.update).not.toHaveBeenCalled();
+  });
+
+  it('renames a contact named by its previous username', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({
+      id: 5,
+      name: '@old.handle',
+      identifier: lid,
+      custom_attributes: { whatsapp_username: '@old.handle' },
+    });
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 5,
+        data: expect.objectContaining({ name: '@maria.s', custom_attributes: { whatsapp_username: '@maria.s' } }),
+      }),
+    );
+  });
+
+  it('leaves alone a contact already named by its username', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({
+      id: 5,
+      name: '@maria.s',
+      identifier: lid,
+      custom_attributes: { whatsapp_username: '@maria.s' },
+    });
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps a name an agent gave the contact', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({ id: 5, name: 'Maria (VIP)', identifier: lid });
+
+    await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.update).toHaveBeenCalledTimes(1);
+    expect(client.contacts.update.mock.calls[0][0].data).not.toHaveProperty('name');
+  });
+
+  it('still opens the conversation when Chatwoot fails the contact update', async () => {
+    const { service, client } = buildService();
+    vi.spyOn(service, 'findContactByIdentifier').mockResolvedValue({ id: 5, name: 'Maria', identifier: lid });
+    client.contacts.update.mockRejectedValue(new Error('Chatwoot unavailable'));
+
+    const conversationId = await service.createConversation(instance, fromUsernameUser());
+
+    expect(client.contacts.update).toHaveBeenCalled();
+    expect(conversationId).toBe(99);
   });
 });
