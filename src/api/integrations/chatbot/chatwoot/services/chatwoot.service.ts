@@ -1378,12 +1378,16 @@ export class ChatwootService {
       data.append('source_id', sourceId);
     }
 
+    // This instance's own account: `this.provider` is shared by every instance, and another instance's event can
+    // replace it while this one waits, for a thumbnail or a media download.
+    const provider = (instance && (await this.getProvider(instance).catch(() => null))) || this.provider;
+
     const config = {
       method: 'post',
       maxBodyLength: Infinity,
-      url: `${this.provider.url}/api/v1/accounts/${this.provider.accountId}/conversations/${conversationId}/messages`,
+      url: `${provider.url}/api/v1/accounts/${provider.accountId}/conversations/${conversationId}/messages`,
       headers: {
-        api_access_token: this.provider.token,
+        api_access_token: provider.token,
         ...data.getHeaders(),
       },
       data: data,
@@ -2036,6 +2040,112 @@ export class ChatwootService {
 
   private isInteractiveButtonMessage(messageType: string, message: any) {
     return messageType === 'interactiveMessage' && message.interactiveMessage?.nativeFlowMessage?.buttons?.length > 0;
+  }
+
+  // How long the URL of an ad's thumbnail that downloaded is kept, for the other messages from the same ad.
+  private static readonly AD_THUMBNAIL_CACHE_SECONDS = 24 * 60 * 60;
+
+  // The longest a message waits for its ad's thumbnail, every try included.
+  private static readonly AD_THUMBNAIL_BUDGET_MS = 20_000;
+
+  // Connection failures another try can cure. A time-out, a name that does not resolve or a 4xx is not one of them.
+  private static readonly PASSING_DOWNLOAD_ERRORS = new Set([
+    'ECONNRESET',
+    'ECONNREFUSED',
+    'EAI_AGAIN',
+    'EPIPE',
+    'ENETUNREACH',
+    'EHOSTUNREACH',
+  ]);
+
+  /**
+   * The thumbnail of the ad a message comes from, or `null` when none can be downloaded.
+   *
+   * Meta sometimes sends a thumbnail URL that its own CDN refuses (400) although it has not expired, while the other
+   * messages from the same ad carry one that downloads. So the last URL of each ad (`sourceId`) that downloaded an
+   * image is kept for a day, and tried once when the message's own URL fails. All of it ends within
+   * AD_THUMBNAIL_BUDGET_MS.
+   */
+  private async downloadAdThumbnail(instance: InstanceDto, adsMessage: { thumbnailUrl?: string; sourceId?: string }) {
+    const cacheKey = adsMessage.sourceId ? `${instance.instanceName}:adThumbnail-${adsMessage.sourceId}` : undefined;
+    const remember = async (url: string) => {
+      if (cacheKey) {
+        await this.cache.set(cacheKey, url, ChatwootService.AD_THUMBNAIL_CACHE_SECONDS);
+      }
+    };
+    const deadline = Date.now() + ChatwootService.AD_THUMBNAIL_BUDGET_MS;
+
+    const thumbnail = await this.downloadThumbnail(adsMessage.thumbnailUrl, 3, deadline);
+    if (thumbnail) {
+      await remember(adsMessage.thumbnailUrl);
+      return thumbnail;
+    }
+
+    const lastUrl = cacheKey ? await this.cache.get(cacheKey) : undefined;
+    if (!lastUrl || lastUrl === adsMessage.thumbnailUrl) {
+      return null;
+    }
+
+    this.logger.verbose(`Trying the last thumbnail of ad ${adsMessage.sourceId} that downloaded`);
+    const fallback = await this.downloadThumbnail(lastUrl, 1, deadline);
+    if (fallback) {
+      // Kept for another day: while the ad's own URLs keep failing, this is the image its messages get.
+      await remember(lastUrl);
+    }
+    return fallback;
+  }
+
+  /**
+   * Download a thumbnail, trying again after 1.5 s and 3 s when the failure is a passing one: a dropped connection to
+   * Meta's CDN, or a 5xx, left the card without its image while the same URL downloaded fine minutes later. A 4xx is
+   * not tried again, since waiting does not change it, and neither is a time-out, a thumbnail over the size limit or
+   * an answer without a known type, which the card could not use. No try goes past `deadline`.
+   */
+  private async downloadThumbnail(url: string | undefined, attempts: number, deadline: number) {
+    if (!url) {
+      return null;
+    }
+
+    for (let attempt = 1; ; attempt++) {
+      const timeout = Math.min(10_000, deadline - Date.now());
+      if (timeout < 1_000) {
+        return null;
+      }
+
+      try {
+        // Bounded: the message waits for this download before it reaches Chatwoot. Without a timeout, a thumbnail
+        // that never arrives holds the message, the customer's own words included, for as long as the connection
+        // stays open.
+        const response = await axios.get(url, {
+          responseType: 'arraybuffer',
+          timeout,
+          maxContentLength: 5 * 1024 * 1024,
+        });
+        if (!mimeTypes.extension(String(response.headers?.['content-type']))) {
+          this.logger.warn(`Ads thumbnail of unknown type: ${response.headers?.['content-type']}`);
+          return null;
+        }
+        return response;
+      } catch (error) {
+        this.logger.warn(`Failed to download ads thumbnail (attempt ${attempt}): ${error?.message || error}`);
+        const wait = 1_500 * attempt;
+        if (attempt >= attempts || !ChatwootService.isPassingDownloadError(error) || Date.now() + wait >= deadline) {
+          return null;
+        }
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+  }
+
+  private static isPassingDownloadError(error: unknown) {
+    if (!axios.isAxiosError(error)) {
+      return false;
+    }
+    if (error.response) {
+      return error.response.status >= 500;
+    }
+    // Node reports a connection that failed on every address of the host as an AggregateError.
+    return ChatwootService.PASSING_DOWNLOAD_ERRORS.has(error.code) || (error.cause as Error)?.name === 'AggregateError';
   }
 
   private getAdsMessage(msg: any) {
@@ -2716,11 +2826,8 @@ export class ChatwootService {
             return send;
           };
 
-          let imgBuffer;
-          try {
-            imgBuffer = await axios.get(adsMessage.thumbnailUrl, { responseType: 'arraybuffer' });
-          } catch (error) {
-            this.logger.warn(`Failed to download ads thumbnail: ${error?.message || error}`);
+          const imgBuffer = await this.downloadAdThumbnail(instance, adsMessage);
+          if (!imgBuffer) {
             return sendWithoutThumbnail();
           }
 
