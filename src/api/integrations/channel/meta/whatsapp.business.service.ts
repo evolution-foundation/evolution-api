@@ -22,7 +22,7 @@ import { ChannelStartupService } from '@api/services/channel.service';
 import { Events, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
-import { createJid } from '@utils/createJid';
+import { createJid, isBsuid } from '@utils/createJid';
 import { detectAudioType } from '@utils/detectAudioType';
 import { jsonPath } from '@utils/jsonPath';
 import { normalizeFileName } from '@utils/normalizeSendMessageOptions';
@@ -173,7 +173,15 @@ export class BusinessStartupService extends ChannelStartupService {
     const firstMessage = content?.messages?.[0];
     const recipient = content?.statuses?.[0]?.recipient_id;
 
-    const candidates = [firstMessage?.from, firstMessage?.to, recipient].filter(Boolean) as string[];
+    // The BSUIDs go last: the phone number, when Meta sends it, is still the remote id.
+    const candidates = [
+      firstMessage?.from,
+      firstMessage?.to,
+      recipient,
+      firstMessage?.from_user_id,
+      content?.contacts?.[0]?.user_id,
+      content?.statuses?.[0]?.recipient_user_id,
+    ].filter(Boolean) as string[];
     if (candidates.length === 0) return undefined;
 
     const businessNumbers = [
@@ -201,7 +209,66 @@ export class BusinessStartupService extends ChannelStartupService {
       return message?.to ?? message?.from;
     }
 
-    return message?.from ?? message?.to;
+    // A user who adopted a username may come without `from`: Meta identifies them by their business-scoped user ID.
+    // A phone number still wins, the contact's `wa_id` included, which is also what the contact is stored under.
+    return (
+      message?.from ??
+      received?.contacts?.[0]?.wa_id ??
+      message?.from_user_id ??
+      received?.contacts?.[0]?.user_id ??
+      message?.to
+    );
+  }
+
+  /**
+   * The chat of a user who first wrote under their business-scoped user ID (BSUID) stays there when Meta starts
+   * sending their phone number as well, as it does once the business has written to that number. Otherwise their
+   * next message opens a second chat, and a second contact, for the same person.
+   *
+   * It applies only when this instance received the user's first message under the BSUID: a user who wrote with a
+   * visible number first keeps their number, and a message the business sent to a BSUID does not count.
+   */
+  private async keepBsuidChat(remoteJid: string, message: any, received: any): Promise<string> {
+    if (this.isCloudApiEchoPayload(received)) return remoteJid;
+
+    const bsuid = message?.from_user_id ?? received?.contacts?.[0]?.user_id;
+    if (!bsuid || !isBsuid(bsuid) || createJid(bsuid) === remoteJid) return remoteJid;
+
+    const bsuidJid = createJid(bsuid);
+    const firstIncoming = (jid: string) =>
+      this.prismaRepository.message.findFirst({
+        where: {
+          instanceId: this.instanceId,
+          AND: [
+            { key: { path: jsonPath('remoteJid'), equals: jid } },
+            { key: { path: jsonPath('fromMe'), equals: false } },
+          ],
+        },
+        orderBy: { messageTimestamp: 'asc' },
+        select: { messageTimestamp: true },
+      });
+
+    try {
+      const [underBsuid, underNumber] = await Promise.all([firstIncoming(bsuidJid), firstIncoming(remoteJid)]);
+      // On a tie, the BSUID: it is the id that does not change.
+      const startedUnderBsuid =
+        underBsuid && (!underNumber || Number(underBsuid.messageTimestamp) <= Number(underNumber.messageTimestamp));
+
+      return startedUnderBsuid ? bsuidJid : remoteJid;
+    } catch (error) {
+      // The lookup only refines where the message goes: without it, the message goes under the phone number, as
+      // before, and is not lost.
+      this.logger.warn(`Could not look up the chat of BSUID ${bsuid}: ${error?.message ?? error}`);
+      return remoteJid;
+    }
+  }
+
+  /**
+   * Who a message goes to: a phone number in `to`, a business-scoped user ID (BSUID) whole in `recipient`, as the
+   * Cloud API requires. The digits of a BSUID alone are someone else's number, or nobody's.
+   */
+  private recipientOf(number: string): { to: string } | { recipient: string } {
+    return isBsuid(number) ? { recipient: number.split('@')[0] } : { to: number.replace(/\D/g, '') };
   }
 
   private isCloudApiFromMe(message: any, received: any) {
@@ -501,7 +568,7 @@ export class BusinessStartupService extends ChannelStartupService {
         const remoteId = this.resolveMessageRemoteId(message, received);
         if (!remoteId) return;
 
-        const remoteJid = createJid(remoteId);
+        const remoteJid = await this.keepBsuidChat(createJid(remoteId), message, received);
         const contact = await this.prismaRepository.contact.findFirst({
           where: { instanceId: this.instanceId, remoteJid },
         });
@@ -814,8 +881,11 @@ export class BusinessStartupService extends ChannelStartupService {
         const contactPhone = incomingContact?.profile?.phone ?? incomingContact?.wa_id ?? remoteId;
         if (!contactPhone) return;
 
+        // A user kept in their BSUID chat (keepBsuidChat) keeps their contact there too, not under the phone number.
+        const contactJid = isBsuid(remoteJid) ? remoteJid : createJid(contactPhone);
+
         const contactRaw: any = {
-          remoteJid: createJid(contactPhone),
+          remoteJid: contactJid,
           pushName,
           // profilePicUrl: '',
           instanceId: this.instanceId,
@@ -827,7 +897,7 @@ export class BusinessStartupService extends ChannelStartupService {
 
         if (contact) {
           const contactRaw: any = {
-            remoteJid: createJid(contactPhone),
+            remoteJid: contactJid,
             pushName,
             // profilePicUrl: '',
             instanceId: this.instanceId,
@@ -844,7 +914,7 @@ export class BusinessStartupService extends ChannelStartupService {
           }
 
           await this.prismaRepository.contact.updateMany({
-            where: { remoteJid: contact.remoteJid },
+            where: { instanceId: this.instanceId, remoteJid: contact.remoteJid },
             data: contactRaw,
           });
           return;
@@ -864,7 +934,7 @@ export class BusinessStartupService extends ChannelStartupService {
             continue;
           }
 
-          const remoteId = item?.recipient_id ?? this.phoneNumber;
+          const remoteId = item?.recipient_id ?? item?.recipient_user_id ?? this.phoneNumber;
           if (!remoteId) continue;
 
           const key: any = {
@@ -1082,7 +1152,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'reaction',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             reaction: {
               message_id: message['reactionMessage']['key']['id'],
               emoji: message['reactionMessage']['text'],
@@ -1096,7 +1166,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'location',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             location: {
               longitude: message['locationMessage']['degreesLongitude'],
               latitude: message['locationMessage']['degreesLatitude'],
@@ -1112,7 +1182,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'contacts',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             contacts: message['contacts'],
           };
           quoted ? (content.context = { message_id: quoted.id }) : content;
@@ -1124,7 +1194,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'text',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             text: {
               body: message['conversation'],
               preview_url: Boolean(options?.linkPreview),
@@ -1142,7 +1212,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: message['mediaType'],
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             [message['mediaType']]: {
               [message['type']]: message['id'],
               ...(message['mediaType'] !== 'audio' &&
@@ -1160,7 +1230,7 @@ export class BusinessStartupService extends ChannelStartupService {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
             type: 'audio',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             audio: {
               [message['type']]: message['id'],
             },
@@ -1203,7 +1273,7 @@ export class BusinessStartupService extends ChannelStartupService {
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             type: 'interactive',
             interactive: {
               type: 'button',
@@ -1227,7 +1297,7 @@ export class BusinessStartupService extends ChannelStartupService {
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             type: 'interactive',
             interactive: {
               type: 'list',
@@ -1262,7 +1332,7 @@ export class BusinessStartupService extends ChannelStartupService {
           content = {
             messaging_product: 'whatsapp',
             recipient_type: 'individual',
-            to: number.replace(/\D/g, ''),
+            ...this.recipientOf(number),
             type: 'template',
             template: {
               name: message['template']['name'],
