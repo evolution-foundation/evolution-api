@@ -562,6 +562,29 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('a message sent to a LID', () => {
+    const lid = '98765432109876@lid';
+    const phoneJid = ['5511', '966665555@s.whatsapp.net'].join('');
+    const stored = () => prismaRef.current.message.create.mock.calls.map(([args]: any) => args.data.key);
+
+    it('is stored under the phone number Baileys knows for it, with the LID kept as remoteJidAlt', async () => {
+      socket.signalRepository.lidMapping.getPNForLID = vi.fn(async () => phoneJid);
+
+      await service.textMessage({ number: lid, text: 'hello' });
+
+      expect(socket.sendMessage.mock.calls[0][0]).toBe(lid);
+      expect(stored()).toEqual([expect.objectContaining({ remoteJid: phoneJid, remoteJidAlt: lid })]);
+    });
+
+    it('keeps the LID when Baileys does not know the phone number', async () => {
+      socket.signalRepository.lidMapping.getPNForLID = vi.fn(async () => null);
+
+      await service.textMessage({ number: lid, text: 'hello' });
+
+      expect(stored()).toEqual([expect.objectContaining({ remoteJid: lid })]);
+    });
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {
