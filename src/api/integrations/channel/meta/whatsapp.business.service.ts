@@ -931,6 +931,18 @@ export class BusinessStartupService extends ChannelStartupService {
 
             this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event);
 
+            // The delivery status reaches the Chatwoot copy of the message too, with Meta's reason when it failed.
+            // Before the status is stored: a failed write must not keep it from Chatwoot as well.
+            if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+              const error = item.errors?.[0];
+              this.chatwootService.updateMessageStatus(
+                { instanceName: this.instance.name, instanceId: this.instanceId },
+                key.id,
+                update.data.status,
+                error?.error_data?.details || error?.title || error?.message,
+              );
+            }
+
             await this.prismaRepository.messageUpdate.create({
               data: update.data,
             });
@@ -1303,8 +1315,7 @@ export class BusinessStartupService extends ChannelStartupService {
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled && !isIntegration) {
-        this.chatwootService.eventWhatsapp(
-          Events.SEND_MESSAGE,
+        this.chatwootService.copySentMessage(
           { instanceName: this.instance.name, instanceId: this.instanceId },
           messageRaw,
         );

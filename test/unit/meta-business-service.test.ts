@@ -133,6 +133,77 @@ describe('BusinessStartupService.audioWhatsapp', () => {
   });
 });
 
+describe('BusinessStartupService, delivery status to Chatwoot', () => {
+  const withChatwoot = () => {
+    const service = fakeService({ 'wamid.known': storedMessage('wamid.known') });
+    service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
+    service.localChatwoot = { enabled: true };
+    service.chatwootService = { updateMessageStatus: vi.fn(async () => undefined) };
+    return service;
+  };
+
+  it('passes a status from Meta to the Chatwoot copy of the message', async () => {
+    const service = withChatwoot();
+
+    await service.messageHandle({ statuses: [status('wamid.known')] }, {}, {});
+
+    expect(service.chatwootService.updateMessageStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: 'instance-id' }),
+      'wamid.known',
+      'READ',
+      undefined,
+    );
+  });
+
+  it('passes the status to Chatwoot even when storing it fails', async () => {
+    const service = withChatwoot();
+    service.prismaRepository.messageUpdate.create = vi.fn(async () => Promise.reject(new Error('database is down')));
+
+    await service.messageHandle({ statuses: [status('wamid.known')] }, {}, {});
+
+    expect(service.chatwootService.updateMessageStatus).toHaveBeenCalledWith(
+      expect.anything(),
+      'wamid.known',
+      'READ',
+      undefined,
+    );
+  });
+
+  it("passes Meta's reason along with a failure", async () => {
+    const service = withChatwoot();
+    const failed = status('wamid.known', {
+      status: 'failed',
+      errors: [{ code: 131026, title: 'Message undeliverable', error_data: { details: 'Message undeliverable.' } }],
+    });
+
+    await service.messageHandle({ statuses: [failed] }, {}, {});
+
+    expect(service.chatwootService.updateMessageStatus).toHaveBeenCalledWith(
+      expect.anything(),
+      'wamid.known',
+      'FAILED',
+      'Message undeliverable.',
+    );
+  });
+});
+
+describe('BusinessStartupService, a message sent through the API with Chatwoot on', () => {
+  it('copies it to Chatwoot with copySentMessage, which links the copy for its delivery status', async () => {
+    const service = fakeService();
+    service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
+    service.localChatwoot = { enabled: true };
+    service.chatwootService = { copySentMessage: vi.fn(async () => undefined), eventWhatsapp: vi.fn() };
+
+    await service.textMessage({ number, text: 'hello' });
+
+    expect(service.chatwootService.copySentMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: 'instance-id' }),
+      expect.objectContaining({ key: expect.objectContaining({ id: 'wamid.sent', fromMe: true }) }),
+    );
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
+  });
+});
+
 describe('BusinessStartupService.buttonMessage, link buttons', () => {
   it('sends a url button as an interactive cta_url message', async () => {
     const service = fakeService();

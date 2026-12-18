@@ -382,3 +382,217 @@ describe('ChatwootService bot contact', () => {
     expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
   });
 });
+
+describe('ChatwootService.updateMessageStatus', () => {
+  const linked = { chatwootMessageId: 501, chatwootConversationId: 1 };
+
+  const withMessage = (...found: unknown[]) => {
+    const { service } = buildService();
+    vi.spyOn(service, 'getProvider').mockResolvedValue(provider);
+    const lookup = vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(null);
+    for (const result of found) lookup.mockResolvedValueOnce(result);
+    return service;
+  };
+
+  const patched = () =>
+    chatwootRequest.mock.calls
+      .filter(([, options]: any) => options.method === 'PATCH')
+      .map(([, options]: any) => options);
+
+  it.each([
+    ['DELIVERY_ACK', 'delivered'],
+    ['DELIVERED', 'delivered'],
+    ['READ', 'read'],
+    ['PLAYED', 'read'],
+  ])('passes %s to the Chatwoot message as %s', async (whatsappStatus, chatwootStatus) => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', whatsappStatus);
+
+    expect(patched()).toEqual([
+      expect.objectContaining({
+        url: '/api/v1/accounts/1/conversations/1/messages/501',
+        body: { status: chatwootStatus },
+      }),
+    ]);
+  });
+
+  it('marks a failed message failed, with the error', async () => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'FAILED', 'Message undeliverable');
+
+    expect(patched()).toEqual([
+      expect.objectContaining({ body: { status: 'failed', external_error: 'Message undeliverable' } }),
+    ]);
+  });
+
+  it('does not send the statuses Chatwoot already shows', async () => {
+    const service = withMessage(linked, linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'SERVER_ACK');
+    await service.updateMessageStatus(instance, 'SENT-1', 'PENDING');
+
+    expect(patched()).toEqual([]);
+  });
+
+  // markMessageAsFailed() marks a WhatsApp (Baileys) ERROR: passing it here too would mark the message twice.
+  it('leaves a WhatsApp ERROR to markMessageAsFailed', async () => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'ERROR');
+
+    expect(patched()).toEqual([]);
+  });
+
+  it('waits about 20 s for the link, and gives up after that', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const late = withMessage(null, null, null, linked);
+      const never = withMessage();
+
+      const updating = Promise.all([
+        late.updateMessageStatus(instance, 'SENT-1', 'READ'),
+        never.updateMessageStatus(instance, 'SENT-2', 'READ'),
+      ]);
+      await vi.runAllTimersAsync();
+      await updating;
+
+      expect(patched()).toEqual([expect.objectContaining({ body: { status: 'read' } })]);
+      expect(never.getMessageByKeyId).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("patches each instance's own Chatwoot account when statuses of two instances overlap", async () => {
+    const { service } = buildService();
+    const accounts: Record<string, typeof provider> = {
+      first: { ...provider, accountId: 11 },
+      second: { ...provider, accountId: 22 },
+    };
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(linked);
+    vi.spyOn(service, 'getProvider').mockImplementation(async ({ instanceName }: any) => accounts[instanceName]);
+    // `this.provider` is shared: the other instance's call can take it while this one waits.
+    vi.spyOn(service, 'clientCw').mockImplementation(async ({ instanceName }: any) => {
+      service.provider = accounts[instanceName];
+      await new Promise((resolve) => setImmediate(resolve));
+      return {};
+    });
+
+    await Promise.all([
+      service.updateMessageStatus({ instanceName: 'first', instanceId: 'first-id' }, 'SENT-1', 'READ'),
+      service.updateMessageStatus({ instanceName: 'second', instanceId: 'second-id' }, 'SENT-2', 'READ'),
+    ]);
+
+    const accountsPatched = patched().map(({ url }) => url.split('/')[4]);
+    expect(accountsPatched.sort()).toEqual(['11', '22']);
+  });
+
+  it('waits for a message sent from Chatwoot to be linked to it before giving up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const service = withMessage(null, linked);
+
+      const updating = service.updateMessageStatus(instance, 'SENT-1', 'DELIVERY_ACK');
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(service.getMessageByKeyId).toHaveBeenCalledTimes(1);
+      expect(patched()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await updating;
+
+      expect(service.getMessageByKeyId).toHaveBeenCalledTimes(2);
+      expect(patched()).toEqual([expect.objectContaining({ body: { status: 'delivered' } })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('ChatwootService.copySentMessage, a message sent through the API', () => {
+  const sentByApi = {
+    key: { id: 'API-1', remoteJid: phoneJid, fromMe: true },
+    message: { conversation: 'Your appointment is tomorrow at 10' },
+    messageType: 'conversation',
+  };
+  const copy = { id: 77, inbox_id: 7, conversation_id: 42 };
+
+  // `rows`: what each UPDATE of the link affects, in order.
+  function withCopy(created: unknown, rows: number[] = [1]) {
+    const { service } = buildService();
+    const eventWhatsapp = vi.spyOn(service, 'eventWhatsapp').mockResolvedValue(created);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(null);
+    const executeRaw = vi.fn(async () => 0);
+    for (const affected of rows) executeRaw.mockResolvedValueOnce(affected);
+    service.prismaRepository.$executeRaw = executeRaw;
+    return { service, eventWhatsapp, executeRaw };
+  }
+
+  // The values each UPDATE writes and filters by (the SQL is a tagged template: the values follow the strings).
+  const updates = (executeRaw: any) => executeRaw.mock.calls.map(([, ...values]) => values);
+
+  it('creates the copy and links the stored message to it', async () => {
+    const { service, eventWhatsapp, executeRaw } = withCopy(copy);
+
+    await service.copySentMessage(instance, sentByApi);
+
+    expect(eventWhatsapp).toHaveBeenCalledWith('send.message', instance, sentByApi);
+    expect(updates(executeRaw)).toEqual([expect.arrayContaining([77, 42, 7, instance.instanceId, 'API-1'])]);
+  });
+
+  it('links the message once more when the channel had not stored it yet', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const { service, executeRaw } = withCopy(copy, [0, 1]);
+
+      const copying = service.copySentMessage(instance, sentByApi);
+      await vi.runAllTimersAsync();
+      await copying;
+
+      expect(executeRaw).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tries the link again when the database fails', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const { service, executeRaw } = withCopy(copy);
+      executeRaw.mockReset();
+      executeRaw.mockRejectedValueOnce(new Error('connection reset')).mockResolvedValueOnce(1);
+
+      const copying = service.copySentMessage(instance, sentByApi);
+      await vi.runAllTimersAsync();
+      await copying;
+
+      expect(executeRaw).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks the copy failed when WhatsApp answered with an error before the link', async () => {
+    const { service } = withCopy(copy);
+    const failedBeforeLink = { ...sentByApi, status: 'ERROR', chatwootMessageId: 77 };
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(failedBeforeLink);
+    const markMessageAsFailed = vi.spyOn(service, 'markMessageAsFailed').mockResolvedValue(undefined);
+
+    await service.copySentMessage(instance, sentByApi);
+
+    expect(markMessageAsFailed).toHaveBeenCalledWith(
+      failedBeforeLink,
+      expect.objectContaining({ status: 'ERROR', keyId: 'API-1' }),
+    );
+  });
+
+  it('links nothing when Chatwoot did not create a copy', async () => {
+    const { service, executeRaw } = withCopy(undefined);
+
+    await service.copySentMessage(instance, sentByApi);
+
+    expect(executeRaw).not.toHaveBeenCalled();
+  });
+});

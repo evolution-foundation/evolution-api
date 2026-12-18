@@ -527,8 +527,7 @@ export class EvolutionStartupService extends ChannelStartupService {
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled && !isIntegration) {
-        this.chatwootService.eventWhatsapp(
-          Events.SEND_MESSAGE,
+        this.chatwootService.copySentMessage(
           { instanceName: this.instance.name, instanceId: this.instanceId },
           messageRaw,
         );

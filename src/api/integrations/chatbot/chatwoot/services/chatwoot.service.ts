@@ -55,6 +55,19 @@ export class ChatwootService {
   // Lock polling delay
   private readonly LOCK_POLLING_DELAY_MS = 300; // Delay between lock status checks
 
+  // WhatsApp (Baileys) and Meta (Cloud API) message statuses, as Chatwoot names them. "sent" is left out on purpose,
+  // and so is Baileys' ERROR: markMessageAsFailed() already marks that message as failed.
+  private static readonly MESSAGE_STATUSES: Record<string, 'delivered' | 'read' | 'failed'> = {
+    DELIVERY_ACK: 'delivered',
+    DELIVERED: 'delivered',
+    READ: 'read',
+    PLAYED: 'read',
+    FAILED: 'failed',
+  };
+
+  // The waits between the tries of retryUntilFound(): about 20 s in all.
+  private static readonly LINK_RETRY_WAITS_MS = [3_000, 6_000, 12_000];
+
   private provider: any;
 
   // Cache para deduplicação de orderMessage (evita mensagens duplicadas)
@@ -1943,6 +1956,121 @@ export class ChatwootService {
         this.logger.error(`Error updating Chatwoot message source ID: ${error}`);
       }
     }
+
+    return result;
+  }
+
+  /**
+   * Copy a message sent through Evolution's API to Chatwoot, as `eventWhatsapp(SEND_MESSAGE)` does, and link the
+   * stored message to that copy, as is done for messages sent from Chatwoot and for incoming ones. Without the link,
+   * updateMessageStatus() cannot find the copy, and the delivery status of the message never reaches Chatwoot.
+   *
+   * Callers do not wait for it, so a slow Chatwoot does not hold the send. The channel stores the message while the
+   * copy is being created, so the link is tried again, a few times, while the message is not stored yet.
+   */
+  public async copySentMessage(instance: InstanceDto, message: any) {
+    try {
+      const copy = await this.eventWhatsapp(Events.SEND_MESSAGE, instance, message);
+      if (!copy?.id) {
+        return copy;
+      }
+
+      const ids: ChatwootMessage = {
+        messageId: copy.id,
+        inboxId: copy.inbox_id,
+        conversationId: copy.conversation_id,
+      };
+
+      // A database error is tried again, like a message that is not stored yet.
+      const linked = await this.retryUntilFound(() =>
+        this.updateChatwootMessageId(message, ids, instance).catch((error) => {
+          this.logger.warn(`Could not link ${message?.key?.id} to its Chatwoot copy yet: ${error}`);
+          return 0;
+        }),
+      );
+
+      // A WhatsApp error that came before the link could not be marked then: markMessageAsFailed() needs the link.
+      if (linked) {
+        const stored = await this.getMessageByKeyId(instance, message.key.id);
+        if (stored?.status === 'ERROR') {
+          await this.markMessageAsFailed(stored, {
+            status: 'ERROR',
+            keyId: message.key.id,
+            remoteJid: message.key.remoteJid,
+          });
+        }
+      }
+
+      return copy;
+    } catch (error) {
+      this.logger.warn(`Could not link ${message?.key?.id} to its Chatwoot copy: ${error}`);
+    }
+  }
+
+  /**
+   * Pass the delivery status of a sent message on to its Chatwoot copy: delivered and read, and for the Cloud API
+   * also failed, with Meta's reason.
+   *
+   * In an API inbox, which is what this integration uses, Chatwoot shows the ticks of an outgoing message from its
+   * `status`, and only the external system can set it (`PATCH .../messages/:id`, API inboxes only). Evolution stored
+   * the statuses from WhatsApp and Meta but did not pass them on, so a message stayed "sent" in Chatwoot. A WhatsApp
+   * (Baileys) ERROR is left to markMessageAsFailed().
+   *
+   * "sent" is not passed: Chatwoot creates the message with it. A status that arrives out of order does no harm,
+   * since Chatwoot does not move a message back from read to delivered.
+   */
+  public async updateMessageStatus(instance: InstanceDto, keyId: string, whatsappStatus: string, error?: string) {
+    const status = ChatwootService.MESSAGE_STATUSES[String(whatsappStatus ?? '').toUpperCase()];
+    if (!status || !keyId) {
+      return;
+    }
+
+    try {
+      // A sent message is linked to its Chatwoot copy once the copy exists, and the first status can arrive before
+      // that: look again, a few times, before giving up.
+      const message = await this.retryUntilFound(async () => {
+        const stored = await this.getMessageByKeyId(instance, keyId);
+        return stored?.chatwootMessageId && stored?.chatwootConversationId ? stored : null;
+      });
+      if (!message) {
+        return;
+      }
+
+      // This instance's own account and token. `this.provider` is shared by every instance, and another instance's
+      // call can replace it while this one waits.
+      const provider = await this.getProvider(instance);
+      if (!provider) {
+        return;
+      }
+
+      await chatwootRequest(
+        { basePath: provider.url, with_credentials: true, credentials: 'include', token: provider.token },
+        {
+          method: 'PATCH',
+          url: `/api/v1/accounts/${provider.accountId}/conversations/${message.chatwootConversationId}/messages/${message.chatwootMessageId}`,
+          body: { status, ...(status === 'failed' && error ? { external_error: String(error).slice(0, 250) } : {}) },
+        },
+      );
+    } catch (e) {
+      this.logger.warn(`Could not pass the ${status} status of ${keyId} to Chatwoot: ${e}`);
+    }
+  }
+
+  /**
+   * Try `find` until it returns something, waiting LINK_RETRY_WAITS_MS between tries. A sent message is linked to its
+   * Chatwoot copy only once the copy exists, and the channel can still be storing the message (an audio can wait for
+   * its transcription): what needs the link waits for it instead of giving up at the first miss.
+   */
+  private async retryUntilFound<T>(find: () => Promise<T>): Promise<T> {
+    let found = await find();
+    for (const wait of ChatwootService.LINK_RETRY_WAITS_MS) {
+      if (found) {
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      found = await find();
+    }
+    return found;
   }
 
   private async getMessageByKeyId(instance: InstanceDto, keyId: string): Promise<MessageModel> {
