@@ -382,3 +382,121 @@ describe('ChatwootService bot contact', () => {
     expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
   });
 });
+
+describe('ChatwootService.eventWhatsapp, templates, buttons and button replies', () => {
+  // What reaches Chatwoot for a message: the content createMessage() gets, or undefined when it is dropped.
+  const contentFor = async (message: Record<string, unknown>, messageType: string) => {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: `IN-${messageType}`, remoteJid: phoneJid, fromMe: false },
+      pushName: 'Maria',
+      message,
+      messageType,
+    });
+
+    return createMessage.mock.calls[0]?.[2];
+  };
+
+  const buttons = [
+    { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: 'Confirm', id: 'yes' }) },
+    { name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: 'Open site', url: 'https://example.com' }) },
+  ];
+  const node = {
+    header: { title: 'Appointment' },
+    body: { text: 'Tomorrow at 10' },
+    footer: { text: 'Reply below' },
+    nativeFlowMessage: { buttons },
+  };
+
+  it('shows a Cloud API template with its header, body, footer and buttons', async () => {
+    const content = await contentFor({ templateMessage: { interactiveMessageTemplate: node } }, 'templateMessage');
+
+    expect(content).toBe('**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**');
+  });
+
+  it('shows a classic template by its text', async () => {
+    const content = await contentFor(
+      { templateMessage: { hydratedTemplate: { hydratedContentText: 'Your code is ready' } } },
+      'templateMessage',
+    );
+
+    expect(content).toBe('Your code is ready');
+  });
+
+  it('shows a message with buttons other than PIX, instead of dropping it', async () => {
+    const content = await contentFor({ interactiveMessage: node }, 'interactiveMessage');
+
+    expect(content).toBe('**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**');
+  });
+
+  it.each([
+    [{ templateButtonReplyMessage: { selectedDisplayText: 'Confirm' } }, 'templateButtonReplyMessage'],
+    [{ buttonsResponseMessage: { selectedDisplayText: 'Confirm' } }, 'buttonsResponseMessage'],
+    [
+      {
+        interactiveResponseMessage: {
+          nativeFlowResponseMessage: { name: 'quick_reply', paramsJson: JSON.stringify({ display_text: 'Confirm' }) },
+        },
+      },
+      'interactiveResponseMessage',
+    ],
+  ])('shows the reply to a button (%#)', async (message, messageType) => {
+    expect(await contentFor(message, messageType)).toBe('Confirm');
+  });
+
+  it('shows the id of a reply to a template button that has no label', async () => {
+    const content = await contentFor(
+      { templateButtonReplyMessage: { selectedId: 'yes' } },
+      'templateButtonReplyMessage',
+    );
+
+    expect(content).toBe('yes');
+  });
+
+  // The same prompt in the classic forms Baileys delivers: a hydrated template and a buttons message.
+  const laidOut = '**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**';
+
+  it('shows a classic template with its title, footer and buttons', async () => {
+    const hydratedTemplate = {
+      hydratedTitleText: 'Appointment',
+      hydratedContentText: 'Tomorrow at 10',
+      hydratedFooterText: 'Reply below',
+      hydratedButtons: [
+        { index: 0, quickReplyButton: { displayText: 'Confirm', id: 'yes' } },
+        { index: 1, urlButton: { displayText: 'Open site', url: 'https://example.com' } },
+      ],
+    };
+
+    expect(await contentFor({ templateMessage: { hydratedTemplate } }, 'templateMessage')).toBe(laidOut);
+  });
+
+  it('shows a classic buttons message with its header, footer and buttons', async () => {
+    const buttonsMessage = {
+      text: 'Appointment',
+      contentText: 'Tomorrow at 10',
+      footerText: 'Reply below',
+      buttons: [
+        { buttonId: 'yes', buttonText: { displayText: 'Confirm' } },
+        { buttonId: 'site', buttonText: { displayText: 'Open site' } },
+      ],
+    };
+
+    expect(await contentFor({ buttonsMessage }, 'buttonsMessage')).toBe(laidOut);
+  });
+
+  it('keeps the title of a classic template in the history import', () => {
+    const { service } = buildService();
+    const hydratedTemplate = { hydratedTitleText: 'Appointment', hydratedContentText: 'Tomorrow at 10' };
+
+    const content = chatwootImport.getContentMessage(service, {
+      key: { id: 'OLD-1', remoteJid: phoneJid, fromMe: true },
+      message: { templateMessage: { hydratedTemplate } },
+    } as any);
+
+    expect(content).toBe('*Appointment*\n\nTomorrow at 10');
+  });
+});
