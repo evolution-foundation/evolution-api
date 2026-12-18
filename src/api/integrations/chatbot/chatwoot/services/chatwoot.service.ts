@@ -6,7 +6,7 @@ import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoo
 import { PrismaRepository } from '@api/repository/repository.service';
 import { CacheService } from '@api/services/cache.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
-import { Events } from '@api/types/wa.types';
+import { Events, Integration } from '@api/types/wa.types';
 import { Chatwoot, ConfigService, Database, HttpServer } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import ChatwootClient, {
@@ -1584,6 +1584,25 @@ export class ChatwootService {
     });
   }
 
+  /**
+   * Where an agent's reply goes: the contact's identifier, else its phone number. The exception is a LID on a Cloud
+   * API instance (Meta's, or EvoHub's, which goes through it). A LID only exists on the WhatsApp Web (Baileys)
+   * connection that saw it, and when a QR instance and a Cloud API instance of the same number share the Chatwoot
+   * account, the QR one can store the LID as the contact's identifier. The Cloud API would then send to the LID's
+   * digits as if they were a phone number, and Meta answers 131026 (undeliverable).
+   */
+  private replyChatId(sender: { identifier?: string; phone_number?: string } | undefined, integration?: string) {
+    const identifier = sender?.identifier || undefined;
+    const phoneNumber = sender?.phone_number?.replace('+', '') || undefined;
+    const isCloudApi = integration === Integration.WHATSAPP_BUSINESS || integration === Integration.EVOHUB;
+
+    if (isCloudApi && identifier?.endsWith('@lid') && phoneNumber) {
+      return phoneNumber;
+    }
+
+    return identifier || phoneNumber;
+  }
+
   public async receiveWebhook(instance: InstanceDto, body: any) {
     try {
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -1613,8 +1632,8 @@ export class ChatwootService {
         return { message: 'bot' };
       }
 
-      const chatId =
-        body.conversation.meta.sender?.identifier || body.conversation.meta.sender?.phone_number.replace('+', '');
+      const waInstance = this.waMonitor.waInstances[instance.instanceName];
+      const chatId = this.replyChatId(body.conversation.meta.sender, waInstance?.integration);
       // Chatwoot to Whatsapp
       const messageReceived = body.content
         ? body.content
@@ -1625,7 +1644,6 @@ export class ChatwootService {
         : body.content;
 
       const senderName = body?.conversation?.messages[0]?.sender?.available_name || body?.sender?.name;
-      const waInstance = this.waMonitor.waInstances[instance.instanceName];
 
       if (!waInstance) {
         this.logger.warn(`wa instance not found: ${instance.instanceName}`);
