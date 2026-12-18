@@ -4679,12 +4679,15 @@ export class BaileysStartupService extends ChannelStartupService {
     // Combine results
     onWhatsapp.push(...verifiedUsers);
 
+    const checked = await this.withLidOfEachPhone(onWhatsapp);
+
     // TODO: Salvar no cache apenas números que NÃO estavam no cache
-    const numbersToCache = onWhatsapp.filter((user) => {
+    const numbersToCache = checked.filter((user) => {
       if (!user.exists) return false;
       // Verifica se estava no cache usando jidOptions
       const cached = cachedNumbers?.find((cached) => cached.jidOptions.includes(user.jid.replace('+', '')));
-      return !cached;
+      // A number already in the cache is saved again only to add the LID that WhatsApp just gave for it.
+      return !cached || (user.lid?.endsWith('@lid') && !cached.jidOptions.includes(user.lid));
     });
 
     if (numbersToCache.length > 0) {
@@ -4692,12 +4695,48 @@ export class BaileysStartupService extends ChannelStartupService {
       await saveOnWhatsappCache(
         numbersToCache.map((user) => ({
           remoteJid: user.jid,
+          // The number's LID, when WhatsApp gave it: the cache then finds the number by either of the two.
+          remoteJidAlt: user.lid?.endsWith('@lid') ? user.lid : undefined,
           lid: user.lid === 'lid' ? 'lid' : undefined,
         })),
       );
     }
 
-    return onWhatsapp;
+    return checked;
+  }
+
+  /**
+   * Add to every phone number that exists its LID, asked to WhatsApp. `getLIDsForPNs()` also stores the pair in
+   * Baileys' mapping. Someone who hides their number writes from that LID with no phone number attached: with the pair
+   * learned when the number is checked, as a form or a CRM does before writing to a lead, their first message can be
+   * matched to it. A failure leaves the list as it is.
+   */
+  private async withLidOfEachPhone(list: OnWhatsAppDto[]): Promise<OnWhatsAppDto[]> {
+    // A cached number can carry only the marker 'lid' (it wrote from a LID): just an actual LID spares the question.
+    const phones = list
+      .filter((user) => user.exists && user.jid?.endsWith('@s.whatsapp.net') && !user.lid?.endsWith('@lid'))
+      .map((user) => user.jid);
+    if (phones.length === 0) {
+      return list;
+    }
+
+    const lidOf = new Map<string, string>();
+    try {
+      const pairs = await this.client?.signalRepository?.lidMapping?.getLIDsForPNs(phones);
+      for (const pair of pairs ?? []) {
+        if (pair?.pn && pair?.lid) {
+          lidOf.set(jidNormalizedUser(pair.pn), jidNormalizedUser(pair.lid));
+        }
+      }
+    } catch (error) {
+      this.logger.warn(`Could not get the LID of ${phones.length} number(s) from WhatsApp: ${error?.message ?? error}`);
+      return list;
+    }
+
+    return list.map((user) => {
+      const lid = lidOf.get(user.jid);
+      return lid ? new OnWhatsAppDto(user.jid, user.exists, user.number, user.name, lid) : user;
+    });
   }
 
   public async markMessageAsRead(data: ReadMessageDto) {
