@@ -510,10 +510,13 @@ export class BusinessStartupService extends ChannelStartupService {
           pushName = contact?.pushName ?? incomingContact?.user_id ?? incomingContact?.wa_id ?? undefined;
         }
 
+        const username = incomingContact?.profile?.username;
         const key = {
           id: message.id,
           remoteJid,
           fromMe: this.isCloudApiFromMe(message, received),
+          // The username of a user who set one, under the name the Baileys channel uses for it.
+          ...(username ? { remoteJidUsername: username } : {}),
         };
 
         if (message.type === 'sticker') {
