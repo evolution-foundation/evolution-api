@@ -1,4 +1,6 @@
 import axios from 'axios';
+import FormData from 'form-data';
+import { Readable } from 'stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
@@ -380,5 +382,58 @@ describe('ChatwootService bot contact', () => {
       expect.objectContaining({ conversationId: 5, data: { status: 'open' } }),
     );
     expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
+  });
+});
+
+describe('ChatwootService, an outgoing message that was not written in Chatwoot', () => {
+  const sentFromPhone = {
+    key: { id: 'OUT-1', remoteJid: phoneJid, fromMe: true },
+    message: { conversation: 'On my way' },
+  };
+
+  const textMessage = async (messageType: 'incoming' | 'outgoing', body: any = sentFromPhone) => {
+    const { service, client } = buildService();
+    const create = vi.fn(async () => ({ id: 5 }));
+    (client as any).messages = { create };
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue({ chatwootMessageId: 3 });
+    await service.createMessage(instance, 42, 'On my way', messageType, false, [], body, 'WAID:OUT-1');
+    return create.mock.calls[0]?.[0]?.data;
+  };
+
+  it('is marked as external_echo, so Chatwoot does not show it as sent by the owner of the API token', async () => {
+    expect((await textMessage('outgoing')).content_attributes).toEqual({ external_echo: true });
+  });
+
+  it('keeps the quoted message next to the mark', async () => {
+    const reply = {
+      ...sentFromPhone,
+      message: { extendedTextMessage: { text: 'Yes', contextInfo: { stanzaId: 'IN-9' } } },
+    };
+
+    expect((await textMessage('outgoing', reply)).content_attributes).toEqual({
+      in_reply_to: 3,
+      in_reply_to_external_id: 'IN-9',
+      external_echo: true,
+    });
+  });
+
+  it('leaves an incoming message as it was', async () => {
+    expect(
+      (await textMessage('incoming', { ...sentFromPhone, key: { ...sentFromPhone.key, fromMe: false } }))
+        .content_attributes,
+    ).toBeUndefined();
+  });
+
+  it('marks an attachment sent from the phone too', async () => {
+    const { service } = buildService();
+    service.provider = provider;
+    const append = vi.spyOn(FormData.prototype, 'append');
+    vi.spyOn(axios, 'request').mockResolvedValueOnce({ data: { id: 6 } });
+
+    await service.sendData(42, Readable.from(['pdf']), 'tips.pdf', 'outgoing', undefined, instance, sentFromPhone);
+
+    const attributes = append.mock.calls.find(([field]) => field === 'content_attributes')?.[1];
+    expect(JSON.parse(attributes as string)).toEqual({ external_echo: true });
+    append.mockRestore();
   });
 });
