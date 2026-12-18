@@ -19,7 +19,7 @@ import { PrismaRepository } from '@api/repository/repository.service';
 import { chatbotController } from '@api/server.module';
 import { CacheService } from '@api/services/cache.service';
 import { ChannelStartupService } from '@api/services/channel.service';
-import { Events, wa } from '@api/types/wa.types';
+import { Events, Integration, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
 import { createJid } from '@utils/createJid';
@@ -37,6 +37,7 @@ import mimeTypes from 'mime-types';
 import { join } from 'path';
 
 import { buildCloudApiStatusUpdate, getCloudApiStatusAction } from './cloud-api-status';
+import { checkMetaNumber, GraphError, isNumberWorking } from './meta-number-status';
 
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
@@ -62,6 +63,82 @@ export class BusinessStartupService extends ChannelStartupService {
 
   public async closeClient() {
     this.stateConnection = { state: 'close' };
+  }
+
+  // When the number's status was last asked to Meta: clients that poll connectionState hit Graph once a minute at most.
+  private numberCheckedAt = 0;
+  private numberStatusSaved = false;
+  private static readonly NUMBER_CHECK_INTERVAL_MS = 60_000;
+
+  /**
+   * Keep `connectionStatus` in step with what Meta says about the number.
+   *
+   * A Cloud API instance has no socket of its own: it was always `open`, also when Meta had disconnected the number,
+   * banned it, or the app had lost access to it, and every send failed while the instance looked fine. This asks Meta
+   * for the number's status and marks the instance `close`, with Meta's status or error in the disconnection fields,
+   * when the number cannot send or receive, and `open` again when it can. A check that concludes nothing (network,
+   * time-out, rate limit) changes nothing.
+   */
+  public async checkNumberStatus(): Promise<wa.StateConnection> {
+    // Only a number on Meta's Cloud API. Channels built on this service (EvoHub) reach WhatsApp through their own route
+    // and token, which Graph would reject.
+    if (this.instance?.integration !== Integration.WHATSAPP_BUSINESS) {
+      return this.stateConnection;
+    }
+    if (Date.now() - this.numberCheckedAt < BusinessStartupService.NUMBER_CHECK_INTERVAL_MS) {
+      return this.stateConnection;
+    }
+    this.numberCheckedAt = Date.now();
+
+    const { URL: url, VERSION: version } = this.configService.get<WaBusiness>('WA_BUSINESS');
+    const check = await checkMetaNumber({ url, version, phoneNumberId: this.number, token: this.token });
+    const working = isNumberWorking(check);
+    if (working === undefined) {
+      return this.stateConnection;
+    }
+
+    // Memory starts as open, while the row can hold the state of a check made before a restart: the first conclusive
+    // check since the service started compares with the row, and is saved even when nothing changed.
+    const before = this.numberStatusSaved
+      ? this.stateConnection?.state
+      : ((
+          await this.prismaRepository.instance
+            .findUnique({ where: { id: this.instanceId }, select: { connectionStatus: true } })
+            .catch(() => null)
+        )?.connectionStatus ?? this.stateConnection?.state);
+    const changed = (working ? 'open' : 'close') !== before;
+    if (!changed && this.numberStatusSaved) {
+      return this.stateConnection;
+    }
+
+    if (working) {
+      await this.prismaRepository.instance.update({
+        where: { id: this.instanceId },
+        data: { connectionStatus: 'open' },
+      });
+      this.stateConnection = { state: 'open', statusReason: 200 };
+    } else {
+      const error = check.kind === 'status' ? null : (check.error as GraphError);
+      const meta = { status: check.kind === 'status' ? check.status : check.kind.toUpperCase(), error };
+      this.logger.warn(`Meta reports the number of ${this.instance.name} as not working: ${JSON.stringify(meta)}`);
+      await this.prismaRepository.instance.update({
+        where: { id: this.instanceId },
+        data: {
+          connectionStatus: 'close',
+          disconnectionAt: new Date(),
+          disconnectionReasonCode: error?.code ?? null,
+          disconnectionObject: JSON.stringify({ source: 'meta', ...meta }),
+        },
+      });
+      this.stateConnection = { state: 'close', statusReason: error?.code };
+    }
+    this.numberStatusSaved = true;
+
+    if (changed) {
+      this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
+    }
+
+    return this.stateConnection;
   }
 
   public get qrCode(): wa.QrCode {
