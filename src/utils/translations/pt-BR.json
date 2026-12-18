@@ -23,5 +23,9 @@
   "cw.contactMessage.number": "Número",
   "cw.message.notsent": "🚨 Não foi possível enviar a mensagem. Verifique sua conexão. {{error}}",
   "cw.message.numbernotinwhatsapp": "🚨 A mensagem não foi enviada, pois o contato não é um número válido do WhatsApp.",
-  "cw.message.edited": "Mensagem editada"
+  "cw.message.edited": "Mensagem editada",
+  "cw.ad.from": "De um anúncio",
+  "cw.ad.fromFacebook": "De um anúncio do Facebook",
+  "cw.ad.fromInstagram": "De um anúncio do Instagram",
+  "cw.ad.greeting": "Mensagem de boas-vindas: {{text}}"
 }

@@ -2038,6 +2038,51 @@ export class ChatwootService {
     return messageType === 'interactiveMessage' && message.interactiveMessage?.nativeFlowMessage?.buttons?.length > 0;
   }
 
+  // The largest ad image sent to Chatwoot; a larger one is scaled down to fit, keeping its proportions.
+  private static readonly AD_IMAGE_MAX = { w: 800, h: 1600 };
+
+  /**
+   * Where the ad ran, as WhatsApp's own card says it: Facebook or Instagram. `undefined` when the message is not known
+   * to come from an ad, since a link preview can carry an `externalAdReply` too.
+   *
+   * The app WhatsApp names (`entryPointConversionApp`, or the ad's `sourceApp`) goes first; without it, the host of
+   * the ad's link tells.
+   */
+  private adNetworkLabel(body: any): string | undefined {
+    const contextInfo = [
+      body?.extendedTextMessage?.contextInfo,
+      body?.contextInfo,
+      body?.message?.extendedTextMessage?.contextInfo,
+      body?.message?.contextInfo,
+    ].find((context) => context?.externalAdReply);
+    const ad = contextInfo?.externalAdReply;
+    if (!ad || (ad.sourceType !== 'ad' && !ad.ctwaClid)) {
+      return undefined;
+    }
+
+    const fromApp = (app: unknown) =>
+      /instagram/i.test(String(app ?? '')) ? 'instagram' : /facebook/i.test(String(app ?? '')) ? 'facebook' : undefined;
+    const fromLink = (link: unknown) => {
+      let host: string;
+      try {
+        host = new URL(String(link)).hostname.toLowerCase();
+      } catch {
+        return undefined;
+      }
+      const isHost = (domain: string) => host === domain || host.endsWith(`.${domain}`);
+      if (isHost('instagram.com')) {
+        return 'instagram';
+      }
+      return ['facebook.com', 'fb.com', 'fb.me'].some(isHost) ? 'facebook' : undefined;
+    };
+
+    const network = fromApp(contextInfo.entryPointConversionApp) ?? fromApp(ad.sourceApp) ?? fromLink(ad.sourceUrl);
+    if (network === 'instagram') {
+      return i18next.t('cw.ad.fromInstagram');
+    }
+    return network === 'facebook' ? i18next.t('cw.ad.fromFacebook') : i18next.t('cw.ad.from');
+  }
+
   private getAdsMessage(msg: any) {
     interface AdsMessage {
       title: string;
@@ -2048,6 +2093,7 @@ export class ChatwootService {
       sourceType?: string;
       mediaType?: string;
       mediaUrl?: string;
+      greetingMessageBody?: string;
     }
 
     const externalAdReply =
@@ -2065,6 +2111,7 @@ export class ChatwootService {
       sourceType: externalAdReply?.sourceType,
       mediaType: externalAdReply?.mediaType,
       mediaUrl: externalAdReply?.mediaUrl,
+      greetingMessageBody: externalAdReply?.greetingMessageBody,
     };
 
     return adsMessage;
@@ -2692,7 +2739,13 @@ export class ChatwootService {
           const title = truncStr(adsMessage.title, 40);
           const description = truncStr(adsMessage?.body, 75);
           const referralAttributes = this.buildReferralAttributes(adsMessage);
-          const adCaption = `${bodyMessage}\n\n\n**${title}**\n${description}\n${adsMessage.sourceUrl}`;
+          // Where the ad ran, and the welcome message WhatsApp showed the customer before they wrote.
+          const networkLabel = this.adNetworkLabel(body);
+          const network = networkLabel ? `_${networkLabel}_\n` : '';
+          const greeting = adsMessage.greetingMessageBody
+            ? `\n_${i18next.t('cw.ad.greeting', { text: truncStr(adsMessage.greetingMessageBody, 160) })}_`
+            : '';
+          const adCaption = `${bodyMessage}\n\n\n${network}**${title}**\n${description}${greeting}\n${adsMessage.sourceUrl}`;
 
           const sendWithoutThumbnail = async () => {
             const send = await this.createMessage(
@@ -2739,10 +2792,12 @@ export class ChatwootService {
           let processedBuffer: Buffer = fileData;
           try {
             const img = await Jimp.read(fileData);
-            await img.cover({
-              w: 320,
-              h: 180,
-            });
+            // The whole creative, not a 320x180 crop of it: ads are mostly square or vertical, and the crop left a
+            // banner cut from their middle. Only a large image is scaled down, to fit, keeping its proportions.
+            const { w, h } = ChatwootService.AD_IMAGE_MAX;
+            if (img.bitmap.width > w || img.bitmap.height > h) {
+              img.scaleToFit({ w, h });
+            }
             processedBuffer = await img.getBuffer(JimpMime.png);
           } catch (error) {
             this.logger.warn(
