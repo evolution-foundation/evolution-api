@@ -382,3 +382,130 @@ describe('ChatwootService bot contact', () => {
     expect((client as any).messages.create).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 5 }));
   });
 });
+
+describe('ChatwootService.updateMessageStatus', () => {
+  const linked = { chatwootMessageId: 501, chatwootConversationId: 1 };
+
+  const withMessage = (...found: unknown[]) => {
+    const { service } = buildService();
+    vi.spyOn(service, 'getProvider').mockResolvedValue(provider);
+    const lookup = vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(null);
+    for (const result of found) lookup.mockResolvedValueOnce(result);
+    return service;
+  };
+
+  const patched = () =>
+    chatwootRequest.mock.calls
+      .filter(([, options]: any) => options.method === 'PATCH')
+      .map(([, options]: any) => options);
+
+  it.each([
+    ['DELIVERY_ACK', 'delivered'],
+    ['DELIVERED', 'delivered'],
+    ['READ', 'read'],
+    ['PLAYED', 'read'],
+  ])('passes %s to the Chatwoot message as %s', async (whatsappStatus, chatwootStatus) => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', whatsappStatus);
+
+    expect(patched()).toEqual([
+      expect.objectContaining({
+        url: '/api/v1/accounts/1/conversations/1/messages/501',
+        body: { status: chatwootStatus },
+      }),
+    ]);
+  });
+
+  it('marks a failed message failed, with the error', async () => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'FAILED', 'Message undeliverable');
+
+    expect(patched()).toEqual([
+      expect.objectContaining({ body: { status: 'failed', external_error: 'Message undeliverable' } }),
+    ]);
+  });
+
+  it('does not send the statuses Chatwoot already shows', async () => {
+    const service = withMessage(linked, linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'SERVER_ACK');
+    await service.updateMessageStatus(instance, 'SENT-1', 'PENDING');
+
+    expect(patched()).toEqual([]);
+  });
+
+  // markMessageAsFailed() marks a WhatsApp (Baileys) ERROR: passing it here too would mark the message twice.
+  it('leaves a WhatsApp ERROR to markMessageAsFailed', async () => {
+    const service = withMessage(linked);
+
+    await service.updateMessageStatus(instance, 'SENT-1', 'ERROR');
+
+    expect(patched()).toEqual([]);
+  });
+
+  it('waits about 20 s for the link, and gives up after that', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const late = withMessage(null, null, null, linked);
+      const never = withMessage();
+
+      const updating = Promise.all([
+        late.updateMessageStatus(instance, 'SENT-1', 'READ'),
+        never.updateMessageStatus(instance, 'SENT-2', 'READ'),
+      ]);
+      await vi.runAllTimersAsync();
+      await updating;
+
+      expect(patched()).toEqual([expect.objectContaining({ body: { status: 'read' } })]);
+      expect(never.getMessageByKeyId).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("patches each instance's own Chatwoot account when statuses of two instances overlap", async () => {
+    const { service } = buildService();
+    const accounts: Record<string, typeof provider> = {
+      first: { ...provider, accountId: 11 },
+      second: { ...provider, accountId: 22 },
+    };
+    vi.spyOn(service, 'getMessageByKeyId').mockResolvedValue(linked);
+    vi.spyOn(service, 'getProvider').mockImplementation(async ({ instanceName }: any) => accounts[instanceName]);
+    // `this.provider` is shared: the other instance's call can take it while this one waits.
+    vi.spyOn(service, 'clientCw').mockImplementation(async ({ instanceName }: any) => {
+      service.provider = accounts[instanceName];
+      await new Promise((resolve) => setImmediate(resolve));
+      return {};
+    });
+
+    await Promise.all([
+      service.updateMessageStatus({ instanceName: 'first', instanceId: 'first-id' }, 'SENT-1', 'READ'),
+      service.updateMessageStatus({ instanceName: 'second', instanceId: 'second-id' }, 'SENT-2', 'READ'),
+    ]);
+
+    const accountsPatched = patched().map(({ url }) => url.split('/')[4]);
+    expect(accountsPatched.sort()).toEqual(['11', '22']);
+  });
+
+  it('waits for a message sent from Chatwoot to be linked to it before giving up', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const service = withMessage(null, linked);
+
+      const updating = service.updateMessageStatus(instance, 'SENT-1', 'DELIVERY_ACK');
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(service.getMessageByKeyId).toHaveBeenCalledTimes(1);
+      expect(patched()).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await updating;
+
+      expect(service.getMessageByKeyId).toHaveBeenCalledTimes(2);
+      expect(patched()).toEqual([expect.objectContaining({ body: { status: 'delivered' } })]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

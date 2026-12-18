@@ -562,6 +562,26 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  it('passes the delivery status of a sent message to Chatwoot', async () => {
+    const get = service.configService.get.bind(service.configService);
+    vi.spyOn(service.configService, 'get').mockImplementation((key: string) =>
+      key === 'CHATWOOT' ? { ...get(key), ENABLED: true } : get(key),
+    );
+    service.localChatwoot.enabled = true;
+    service.chatwootService = { updateMessageStatus: vi.fn(async () => undefined), eventWhatsapp: vi.fn() };
+    const key = { id: 'SENT-1', remoteJid: ['5511', '900000005@s.whatsapp.net'].join(''), fromMe: true };
+
+    await socket.emitEvents({ 'messages.update': [{ key, update: { status: 3 } }] });
+    await service.eventProcessingQueue;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(service.chatwootService.updateMessageStatus).toHaveBeenCalledWith(
+      expect.objectContaining({ instanceId: 'inst-id-1' }),
+      'SENT-1',
+      'DELIVERY_ACK',
+    );
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {
