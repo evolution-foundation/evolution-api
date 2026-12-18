@@ -139,6 +139,7 @@ import makeWASocket, {
   prepareWAMessageMedia,
   Product,
   proto,
+  S_WHATSAPP_NET,
   UserFacingSocketConfig,
   WACallEvent,
   WAMediaUpload,
@@ -317,6 +318,8 @@ export class BaileysStartupService extends ChannelStartupService {
   private static readonly STREAM_515_RECONNECT_GRACE_MS = 30_000;
   // The numeric WhatsApp stream-error code that triggers the grace-period reconnect above.
   private static readonly STREAM_ERROR_CODE_RECONNECT = '515';
+  // How long logoutInstance() waits for WhatsApp to confirm that the linked device was removed.
+  private static readonly REMOVE_DEVICE_TIMEOUT_MS = 8_000;
 
   public stateConnection: wa.StateConnection = { state: 'close' };
 
@@ -339,9 +342,14 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.messageProcessor.onDestroy();
 
-    if (this.client) {
+    // The socket being logged out: waiting for WhatsApp below must not end up logging out another one.
+    const client = this.client;
+
+    if (client) {
+      await this.removeLinkedDevice(client);
+
       try {
-        await this.client.logout('Log out instance: ' + this.instanceName);
+        await client.logout('Log out instance: ' + this.instanceName);
       } catch (error) {
         // Downgraded to warn: logout failures here are recoverable — the
         // credential cleanup below still runs and the DB row is forced to 'close'.
@@ -352,8 +360,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
       // Improved socket cleanup.
       try {
-        this.client.ws?.close();
-        this.client.end(new Error('Instance logout'));
+        client.ws?.close();
+        client.end(new Error('Instance logout'));
       } catch {
         // ignore — ws may already be closed
       }
@@ -365,6 +373,37 @@ export class BaileysStartupService extends ChannelStartupService {
     this.stateConnection = { state: 'close', statusReason: 401 };
 
     await this.clearStoredCredentials(eventOrder);
+  }
+
+  /**
+   * Ask WhatsApp to remove this linked device, and wait for the answer.
+   *
+   * Baileys' logout() sends the same `remove-companion-device` request without waiting for the reply and
+   * ends the socket right away. When the close wins, the phone keeps listing the device under Linked
+   * devices, and once the credentials are cleared there is nothing left here to remove it with.
+   * A rejection is expected too: WhatsApp may close the connection as soon as the device is gone.
+   */
+  private async removeLinkedDevice(client: WASocket) {
+    const jid = client.user?.id;
+    if (!jid || this.stateConnection?.state !== 'open') {
+      return;
+    }
+
+    try {
+      await client.query(
+        {
+          tag: 'iq',
+          attrs: { to: S_WHATSAPP_NET, type: 'set', xmlns: 'md' },
+          content: [{ tag: 'remove-companion-device', attrs: { jid, reason: 'user_initiated' } }],
+        },
+        BaileysStartupService.REMOVE_DEVICE_TIMEOUT_MS,
+      );
+      this.logger.info('logoutInstance: WhatsApp confirmed that the linked device was removed');
+    } catch (error) {
+      this.logger.warn(
+        `logoutInstance: no answer to remove-companion-device (${(error as Error)?.message}); the phone may still list this device`,
+      );
+    }
   }
 
   /**
