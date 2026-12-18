@@ -562,6 +562,90 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  it('saves the profile name as soon as WhatsApp sends a new one', async () => {
+    prismaRef.current.instance.updateMany = vi.fn(async () => ({ count: 1 }));
+
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'New Name' } } });
+    await service.eventProcessingQueue;
+
+    expect(prismaRef.current.instance.updateMany).toHaveBeenCalledWith({
+      where: { id: 'inst-id-1' },
+      data: { profileName: 'New Name' },
+    });
+  });
+
+  it('does not touch the profile name on a credentials update without one', async () => {
+    prismaRef.current.instance.updateMany = vi.fn(async () => ({ count: 0 }));
+
+    await socket.emitEvents({ 'creds.update': { registered: true } });
+    await service.eventProcessingQueue;
+
+    expect(prismaRef.current.instance.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not save the placeholder name Baileys sets while a pairing code is pending', async () => {
+    prismaRef.current.instance.updateMany = vi.fn(async () => ({ count: 1 }));
+
+    // requestPairingCode sets me to { id, name: '~' } and emits the whole credentials.
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: '~' }, pairingCode: 'PAIR1234' } });
+    await service.eventProcessingQueue;
+
+    expect(prismaRef.current.instance.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('writes profile names sent back to back in the order WhatsApp sent them', async () => {
+    let stored = 'Old Name';
+    let writes = 0;
+    let releaseFirstWrite: () => void = () => undefined;
+    // The first write is slow and the second fast: unless the second waits for the first, it lands first.
+    prismaRef.current.instance.updateMany = vi.fn(({ data }: any) => {
+      writes += 1;
+      const apply = () => {
+        stored = data.profileName;
+        return { count: 1 };
+      };
+      return writes === 1
+        ? new Promise((resolve) => (releaseFirstWrite = () => resolve(apply())))
+        : Promise.resolve(apply());
+    });
+
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'First Name' } } });
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'Second Name' } } });
+    await vi.waitFor(() => expect(writes).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseFirstWrite();
+    await service.eventProcessingQueue;
+
+    expect(stored).toBe('Second Name');
+  });
+
+  it('saves a name that changes only in case or accents, which MySQL compares as equal', async () => {
+    // On MySQL the Instance table is utf8mb4_unicode_ci, where 'Jose' and 'José' compare as equal.
+    const equalOnMysql = (a: unknown, b: unknown) =>
+      typeof a === 'string' && typeof b === 'string'
+        ? a.localeCompare(b, 'en', { sensitivity: 'base' }) === 0
+        : a === b;
+    const row: Record<string, unknown> = { id: 'inst-id-1', profileName: 'Jose' };
+    const matches = (where: Record<string, any>): boolean =>
+      Object.entries(where).every(([field, condition]) =>
+        field === 'OR'
+          ? condition.some(matches)
+          : condition !== null && typeof condition === 'object'
+            ? !equalOnMysql(row[field], condition.not)
+            : equalOnMysql(row[field], condition),
+      );
+    prismaRef.current.instance.updateMany = vi.fn(async ({ where, data }: any) => {
+      if (!matches(where)) return { count: 0 };
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+
+    await socket.emitEvents({ 'creds.update': { me: { id: socket.user.id, name: 'José' } } });
+    await service.eventProcessingQueue;
+
+    expect(row.profileName).toBe('José');
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {
