@@ -11,6 +11,12 @@ describe('createJid', () => {
     expect(createJid('status@broadcast')).toBe('status@broadcast');
   });
 
+  it('keeps a business-scoped user ID (BSUID) of the Cloud API whole, parent BSUIDs included', () => {
+    expect(createJid('US.13491208655302741918')).toBe('US.13491208655302741918');
+    expect(createJid('DO.937659916066542')).toBe('DO.937659916066542');
+    expect(createJid('US.ENT.11815799212886844830')).toBe('US.ENT.11815799212886844830');
+  });
+
   it('strips the device suffix before normalizing', () => {
     expect(createJid('5511999999999:12@s.whatsapp.net')).toBe('5511999999999@s.whatsapp.net');
   });

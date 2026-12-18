@@ -28,7 +28,9 @@ function fakeService(stored: Record<string, any> = {}) {
         create: vi.fn(),
       },
       messageUpdate: { create: vi.fn() },
+      contact: { findFirst: vi.fn(async () => null), create: vi.fn(async () => ({})), updateMany: vi.fn() },
     },
+    localSettings: {},
   });
   return service;
 }
@@ -130,6 +132,75 @@ describe('BusinessStartupService.audioWhatsapp', () => {
       expect.objectContaining({ mimetype: 'audio/mpeg', fileName: expect.stringMatching(/\.mp3$/) }),
     );
     expect(media.mimetype).toBe('audio/mpeg');
+  });
+});
+
+describe('BusinessStartupService, business-scoped user IDs (BSUID)', () => {
+  const bsuid = 'US.13491208655302741918';
+
+  // A user who adopted a username: Meta identifies them by BSUID and may leave out `from` and `wa_id`.
+  const fromUsernameUser = (text: string) => ({
+    metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+    contacts: [{ profile: { name: 'Maria', username: 'maria.s' }, user_id: bsuid }],
+    messages: [{ from_user_id: bsuid, id: 'wamid.in', timestamp: '1700000000', type: 'text', text: { body: text } }],
+  });
+
+  it('keeps a message from a user identified only by BSUID, with the BSUID as remoteJid', async () => {
+    const service = fakeService();
+
+    await service.messageHandle(fromUsernameUser('hi'), { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.MESSAGES_UPSERT,
+      expect.objectContaining({
+        key: expect.objectContaining({ id: 'wamid.in', remoteJid: bsuid, fromMe: false }),
+        message: expect.objectContaining({ conversation: 'hi' }),
+      }),
+    );
+  });
+
+  it('replies to a BSUID in recipient, whole, and not as digits in to', async () => {
+    const service = fakeService();
+
+    await service.textMessage({ number: bsuid, text: 'hello' });
+
+    const [payload] = service.post.mock.calls[0];
+    expect(payload).toEqual(expect.objectContaining({ recipient_type: 'individual', recipient: bsuid, type: 'text' }));
+    expect(payload).not.toHaveProperty('to');
+  });
+
+  it('still sends to a phone number in to', async () => {
+    const service = fakeService();
+
+    await service.textMessage({ number, text: 'hello' });
+
+    const [payload] = service.post.mock.calls[0];
+    expect(payload).toEqual(expect.objectContaining({ to: number, type: 'text' }));
+    expect(payload).not.toHaveProperty('recipient');
+  });
+
+  it("files a message without `from` under the contact's phone number when Meta sends it in wa_id", async () => {
+    const service = fakeService();
+    const received = fromUsernameUser('hi');
+    received.contacts[0] = { ...received.contacts[0], wa_id: number } as any;
+
+    await service.messageHandle(received, { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.MESSAGES_UPSERT,
+      expect.objectContaining({ key: expect.objectContaining({ remoteJid }) }),
+    );
+  });
+
+  it('updates the status of a message sent to a BSUID, which names only recipient_user_id', async () => {
+    const service = fakeService({
+      'wamid.out': { id: 'db-out', key: { id: 'wamid.out', remoteJid: bsuid, fromMe: true } },
+    });
+    service.phoneNumber = undefined;
+
+    await service.messageHandle({ statuses: [{ id: 'wamid.out', status: 'read', recipient_user_id: bsuid }] }, {}, {});
+
+    expect(updatedIds(service)).toEqual(['wamid.out']);
   });
 });
 
