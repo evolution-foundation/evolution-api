@@ -133,6 +133,120 @@ describe('BusinessStartupService.audioWhatsapp', () => {
   });
 });
 
+describe('BusinessStartupService, Chatwoot settings before the first message', () => {
+  const settingsRow = {
+    enabled: true,
+    accountId: '1',
+    token: 'token',
+    url: 'http://chatwoot.local',
+    nameInbox: 'meta',
+  };
+  const webhook = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+              messages: [{ from: number, id: 'wamid.in', timestamp: '1700000000', type: 'text', text: { body: 'hi' } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  // The real loadChatwoot() runs and reads the settings row through this repository mock (null: no row).
+  const withChatwoot = (row: Record<string, unknown> | null = settingsRow) => {
+    const service = fakeService();
+    service.configService = { get: (key: string) => (key === 'CHATWOOT' ? { ENABLED: true } : {}) };
+    service.chatwootService = { eventWhatsapp: vi.fn(async () => undefined) };
+    service.localChatwoot = {};
+    service.prismaRepository.chatwoot = { findUnique: vi.fn(async () => row) };
+    return service;
+  };
+
+  it('copies to Chatwoot a message sent before any webhook, only once the settings are read', async () => {
+    const service = withChatwoot();
+    let read!: () => void;
+    service.prismaRepository.chatwoot.findUnique = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          read = () => resolve(settingsRow);
+        }),
+    );
+
+    const sending = service.textMessage({ number, text: 'hello' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(service.prismaRepository.chatwoot.findUnique).toHaveBeenCalled();
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
+
+    read();
+    await sending;
+    expect(service.chatwootService.eventWhatsapp).toHaveBeenCalledWith(
+      Events.SEND_MESSAGE,
+      expect.anything(),
+      expect.objectContaining({ key: expect.objectContaining({ fromMe: true }) }),
+    );
+  });
+
+  it('reads the settings of an instance without a Chatwoot row only once', async () => {
+    const service = withChatwoot(null);
+
+    await service.textMessage({ number, text: 'one' });
+    await service.textMessage({ number, text: 'two' });
+
+    expect(service.prismaRepository.chatwoot.findUnique).toHaveBeenCalledTimes(1);
+    expect(service.chatwootService.eventWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it('reads the settings again on the next send when the read failed', async () => {
+    const service = withChatwoot();
+    service.prismaRepository.chatwoot.findUnique.mockRejectedValueOnce(new Error('database unavailable'));
+
+    await service.textMessage({ number, text: 'one' });
+    await service.textMessage({ number, text: 'two' });
+
+    expect(service.prismaRepository.chatwoot.findUnique).toHaveBeenCalledTimes(2);
+    expect(service.chatwootService.eventWhatsapp).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles a webhook only once the Chatwoot settings are loaded', async () => {
+    const service = withChatwoot();
+    let loaded!: () => void;
+    service.loadChatwoot = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          loaded = () => {
+            service.localChatwoot.enabled = true;
+            resolve();
+          };
+        }),
+    );
+    service.eventHandler = vi.fn(async () => undefined);
+
+    const handling = service.connectToWhatsapp(webhook);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(service.eventHandler).not.toHaveBeenCalled();
+
+    loaded();
+    await handling;
+    expect(service.eventHandler).toHaveBeenCalled();
+  });
+
+  it('still handles a webhook when the Chatwoot settings cannot be read', async () => {
+    const service = withChatwoot();
+    service.loadChatwoot = vi.fn(async () => {
+      throw new Error('database unavailable');
+    });
+    service.eventHandler = vi.fn(async () => undefined);
+
+    await service.connectToWhatsapp(webhook);
+
+    expect(service.eventHandler).toHaveBeenCalled();
+  });
+});
+
 describe('BusinessStartupService.buttonMessage, link buttons', () => {
   it('sends a url button as an interactive cta_url message', async () => {
     const service = fakeService();
