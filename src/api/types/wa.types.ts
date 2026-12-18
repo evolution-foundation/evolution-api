@@ -132,6 +132,19 @@ export declare namespace wa {
     statusReason?: number;
   };
 
+  /** The account's name and picture as WhatsApp or Meta have them now (`refreshProfile`). */
+  export type RefreshedProfile = {
+    /** `false` when the account could not be asked: the instance is not connected. */
+    reachable: boolean;
+    profileName?: string;
+    /** `null`: the account has no picture. `undefined`: it could not be read, so the saved one is kept. */
+    profilePicUrl?: string | null;
+    /** Cloud API: a new display name requested in Meta (`new_display_name`), while there is one. */
+    newDisplayName?: string | null;
+    /** Cloud API: the review status of that new display name (`new_name_status`, e.g. PENDING_REVIEW). */
+    nameStatus?: string | null;
+  };
+
   export type StatusMessage = 'ERROR' | 'PENDING' | 'SERVER_ACK' | 'DELIVERY_ACK' | 'READ' | 'DELETED' | 'PLAYED';
 }
 
