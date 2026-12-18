@@ -326,6 +326,12 @@ export class InstanceController {
       }
 
       if (state == 'connecting') {
+        // A pairing code asked for while QR codes, or a code for another number, are shown: switch the pairing in
+        // progress to that code instead of answering with the QR code and pairingCode null.
+        if (number && typeof instance.requestPairingCode === 'function') {
+          await instance.requestPairingCode(number);
+        }
+
         return instance.qrCode;
       }
 

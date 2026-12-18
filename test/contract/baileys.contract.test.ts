@@ -562,6 +562,76 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('pairing code asked for while QR codes are shown', () => {
+    const number = ['5511', '999999999'].join('');
+
+    beforeEach(async () => {
+      await socket.emitEvents({ 'connection.update': { qr: 'QR-1' } });
+      await vi.waitFor(() => expect(service.instance.qrcode.count).toBe(1));
+      await socket.emitEvents({ 'connection.update': { connection: 'connecting' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('connecting'));
+      emitMock.mockClear();
+    });
+
+    it('requests the code on the open socket, keeps the QR code and reports both', async () => {
+      await service.requestPairingCode(number);
+
+      expect(socket.requestPairingCode).toHaveBeenCalledWith(number);
+      expect(service.phoneNumber).toBe(number);
+      expect(service.qrCode).toEqual(expect.objectContaining({ pairingCode: 'PAIR1234', code: 'QR-1' }));
+      expect(emitMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'qrcode.updated',
+          data: { qrcode: expect.objectContaining({ pairingCode: 'PAIR1234', code: 'QR-1', count: 1 }) },
+        }),
+      );
+    });
+
+    it('does not request a code on a socket that is already paired', async () => {
+      service.instance.authState.state.creds.account = { details: 'paired' };
+
+      await service.requestPairingCode(number);
+
+      expect(socket.requestPairingCode).not.toHaveBeenCalled();
+    });
+
+    it('treats the number the pairing already runs for as a poll, and keeps its code', async () => {
+      await service.requestPairingCode(number);
+      await service.requestPairingCode(`+${number}`);
+
+      expect(socket.requestPairingCode).toHaveBeenCalledTimes(1);
+      expect(service.qrCode.pairingCode).toBe('PAIR1234');
+    });
+
+    it('requests a new code for another number', async () => {
+      const other = ['5511', '888888888'].join('');
+
+      await service.requestPairingCode(number);
+      await service.requestPairingCode(other);
+
+      expect(socket.requestPairingCode).toHaveBeenLastCalledWith(other);
+      expect(service.phoneNumber).toBe(other);
+    });
+
+    it('keeps only the code of the latest number when two requests overlap', async () => {
+      const other = ['5511', '888888888'].join('');
+      const answers: Record<string, (code: string) => void> = {};
+      socket.requestPairingCode = vi.fn(
+        (requested: string) => new Promise((resolve) => (answers[requested] = resolve)),
+      );
+
+      const first = service.requestPairingCode(number);
+      const second = service.requestPairingCode(other);
+      answers[other]('CODE-OTHER');
+      await second;
+      answers[number]('CODE-FIRST');
+      await first;
+
+      expect(service.phoneNumber).toBe(other);
+      expect(service.qrCode.pairingCode).toBe('CODE-OTHER');
+    });
+  });
+
   describe('message lookup for Baileys', () => {
     const secret = Buffer.alloc(32, 7);
     const pollRow = {

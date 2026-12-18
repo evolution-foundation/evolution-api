@@ -442,6 +442,58 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
+  /**
+   * Switch the pairing in progress to a pairing code for `number`, on the socket that is already showing QR codes.
+   *
+   * WhatsApp links a device either way on the same connection (WhatsApp Web's "Link with phone number"), and
+   * connectionUpdate() asks for a code on every new QR code once `phoneNumber` is set; until that next QR code, the
+   * caller would only get the QR code and `pairingCode: null`.
+   *
+   * - The number the pairing already runs for is a poll: nothing is requested. A refused request is retried by the
+   *   next QR code, as on the regular path, rather than on every poll.
+   * - Only a socket that is not paired yet asks: requesting a code rewrites the identity in the credentials.
+   * - If another number is requested meanwhile, the code of the earlier one is not kept.
+   */
+  public async requestPairingCode(number: string): Promise<void> {
+    const digits = (value?: string | null) => String(value ?? '').replace(/\D/g, '');
+    if (
+      this.stateConnection?.state !== 'connecting' ||
+      this.instance.authState?.state?.creds?.account ||
+      digits(number) === digits(this.phoneNumber)
+    ) {
+      return;
+    }
+
+    this.phoneNumber = number;
+    const pairingCode = await this.client.requestPairingCode(number).catch((error) => {
+      this.logger.error({ message: 'Pairing code request refused', error: error?.message, data: error?.data });
+      return null;
+    });
+    if (this.phoneNumber !== number) {
+      return;
+    }
+
+    this.instance.qrcode.pairingCode = pairingCode;
+
+    const qrcode = {
+      instance: this.instance.name,
+      pairingCode,
+      code: this.instance.qrcode.code,
+      base64: this.instance.qrcode.base64,
+      count: this.instance.qrcode.count,
+    };
+
+    this.sendDataWebhook(Events.QRCODE_UPDATED, { qrcode });
+
+    if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+      this.chatwootService.eventWhatsapp(
+        Events.QRCODE_UPDATED,
+        { instanceName: this.instance.name, instanceId: this.instanceId },
+        { qrcode },
+      );
+    }
+  }
+
   private persistConnectionStatus(
     next: InstanceConnectionStatus,
     eventOrder: number,
