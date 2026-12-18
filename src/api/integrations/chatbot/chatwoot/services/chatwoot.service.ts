@@ -363,6 +363,9 @@ export class ChatwootService {
     avatar_url?: string,
     jid?: string,
   ) {
+    // This service is shared by every instance, and another instance's call can replace this.provider while the
+    // requests below are awaited: keep this instance's inbox name for the label.
+    let nameInbox: string;
     try {
       const client = await this.clientCw(instance);
 
@@ -370,6 +373,8 @@ export class ChatwootService {
         this.logger.warn('client not found');
         return null;
       }
+
+      nameInbox = this.provider.nameInbox;
 
       let data: any = {};
       if (!isGroup) {
@@ -409,16 +414,23 @@ export class ChatwootService {
 
       const contactId = findContact?.id;
 
-      await this.addLabelToContact(this.provider.nameInbox, contactId);
+      await this.addLabelToContact(nameInbox, contactId);
 
       return contact;
     } catch (error) {
-      if ((error.status === 422 || error.response?.status === 422) && jid) {
-        this.logger.warn(`Contact with identifier ${jid} creation failed (422). Checking if it already exists...`);
+      // When two instances of the same number (QR and Cloud API sharing the Chatwoot account) create the same contact
+      // in the same second, Chatwoot answers the one that loses with a 422, or with a 500 when its unique index fires
+      // first. Either way the other one created the contact: look it up instead of dropping the message. No wait is
+      // needed: PostgreSQL raises that unique violation only after the other insert has committed.
+      const status = error.status ?? error.response?.status;
+      if ((status === 422 || status === 500) && jid) {
+        this.logger.warn(
+          `Contact with identifier ${jid} creation failed (${status}). Checking if it already exists...`,
+        );
         const existingContact = await this.findContactByIdentifier(instance, jid);
         if (existingContact) {
           const contactId = existingContact.id;
-          await this.addLabelToContact(this.provider.nameInbox, contactId);
+          await this.addLabelToContact(nameInbox, contactId);
           return existingContact;
         }
       }

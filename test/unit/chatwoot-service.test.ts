@@ -94,6 +94,76 @@ describe('ChatwootService.createContact', () => {
     expect(client.contacts.create.mock.calls[0][0].data).not.toHaveProperty('phone_number');
     expect(client.contacts.create.mock.calls[0][0].data).toEqual(expect.objectContaining({ identifier: lid }));
   });
+
+  // Two instances of the same number create the same contact in the same second: Chatwoot can answer the loser 500.
+  const raceWith = (status: number) => {
+    const { service, client } = buildService();
+    client.contacts.create = vi.fn(async () => {
+      throw Object.assign(new Error('create failed'), { status });
+    });
+    const existing = { id: 12, identifier: phoneJid };
+    // Only the contact's own identifier finds it.
+    vi.spyOn(service, 'findContactByIdentifier').mockImplementation(async (_instance, identifier) =>
+      identifier === phoneJid ? existing : null,
+    );
+    return { service, existing };
+  };
+
+  it('finds the contact another instance just created when Chatwoot answers 500, without waiting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const { service, existing } = raceWith(500);
+
+      const creating = service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
+      // No fake timer is advanced: the lookup must not wait for one.
+      const settled = await Promise.race([
+        creating,
+        new Promise((resolve) => setImmediate(() => resolve('still waiting'))),
+      ]);
+
+      expect(settled).toEqual(existing);
+      expect(service.findContactByIdentifier).toHaveBeenCalledWith(instance, phoneJid);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still finds it after a 422', async () => {
+    const { service, existing } = raceWith(422);
+
+    expect(await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid)).toEqual(
+      existing,
+    );
+    expect(service.findContactByIdentifier).toHaveBeenCalledWith(instance, phoneJid);
+  });
+
+  // The service is shared by every instance: another instance's Chatwoot call can replace the provider while a
+  // lookup is awaited, as the other instance of the same number does in that race.
+  const otherInstanceProvider = { ...provider, nameInbox: 'evolution-cloud-api' };
+
+  it('labels the contact found after a 500 with its own inbox when another instance changes the provider', async () => {
+    const { service, existing } = raceWith(500);
+    service.findContactByIdentifier.mockImplementation(async (_instance, identifier) => {
+      service.provider = otherInstanceProvider;
+      return identifier === phoneJid ? existing : null;
+    });
+
+    await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
+
+    expect(service.addLabelToContact).toHaveBeenCalledWith(provider.nameInbox, existing.id);
+  });
+
+  it('labels the contact it created with its own inbox when another instance changes the provider', async () => {
+    const { service } = buildService();
+    vi.spyOn(service, 'findContact').mockImplementation(async () => {
+      service.provider = otherInstanceProvider;
+      return { id: 9 };
+    });
+
+    await service.createContact(instance, phoneJid.split('@')[0], 7, false, 'Maria', null, phoneJid);
+
+    expect(service.addLabelToContact).toHaveBeenCalledWith(provider.nameInbox, 9);
+  });
 });
 
 describe('ChatwootService.createConversation', () => {
