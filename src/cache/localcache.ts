@@ -82,6 +82,12 @@ export class LocalCache implements ICache {
     }
   }
 
+  async hFields(key: string, prefix: string) {
+    const data = LocalCache.localCache.get(this.buildKey(key)) as object;
+
+    return data ? Object.keys(data).filter((field) => field.startsWith(prefix)) : [];
+  }
+
   async hDelete(key: string, field: string) {
     try {
       const data = LocalCache.localCache.get(this.buildKey(key)) as object;

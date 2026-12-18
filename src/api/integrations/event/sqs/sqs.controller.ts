@@ -59,6 +59,8 @@ export class SqsController extends EventController implements EventControllerInt
     } else {
       if (0 === data[this.name].events.length) {
         data[this.name].events = EventController.events;
+      } else {
+        data[this.name].events = EventController.normalizeEvents(data[this.name].events);
       }
     }
 
@@ -126,7 +128,9 @@ export class SqsController extends EventController implements EventControllerInt
             ? 'singlequeue'
             : `${event.replace('.', '_').toLowerCase()}`;
         const queueName = `${prefixName}_${eventFormatted}.fifo`;
-        const sqsUrl = `https://sqs.${sqsConfig.REGION}.amazonaws.com/${sqsConfig.ACCOUNT_ID}/${queueName}`;
+        const rawBaseUrl = sqsConfig.BASE_URL || `https://sqs.${sqsConfig.REGION}.amazonaws.com`;
+        const baseUrl = rawBaseUrl.replace(/\/+$/, '');
+        const sqsUrl = `${baseUrl}/${sqsConfig.ACCOUNT_ID}/${queueName}`;
 
         const message = {
           ...(extra ?? {}),

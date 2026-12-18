@@ -5,13 +5,13 @@
 // Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
 
 generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client"
+  output   = "./generated/client"
+  runtime  = "nodejs"
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_BOUNCER_CONNECTION_URI")
-  directUrl = env("DATABASE_CONNECTION_URI")
+  provider = "postgresql"
 }
 
 enum InstanceConnectionStatus {
@@ -71,7 +71,7 @@ model Instance {
   integration             String?                  @db.VarChar(100)
   number                  String?                  @db.VarChar(100)
   businessId              String?                  @db.VarChar(100)
-  token                   String?                  @db.VarChar(255)
+  token                   String?                  @db.VarChar(500)
   clientName              String?                  @db.VarChar(100)
   disconnectionReasonCode Int?                     @db.Integer
   disconnectionObject     Json?                    @db.JsonB
@@ -112,6 +112,10 @@ model Instance {
   N8nSetting              N8nSetting[]
   Evoai                   Evoai[]
   EvoaiSetting            EvoaiSetting?
+
+  @@index([clientName])
+  @@index([token])
+  @@index([number])
 }
 
 model Session {
@@ -125,7 +129,7 @@ model Session {
 model Chat {
   id             String    @id @default(cuid())
   remoteJid      String    @db.VarChar(100)
-  name           String?   @db.VarChar(100)
+  name           String?   @db.Text
   labels         Json?     @db.JsonB
   createdAt      DateTime? @default(now()) @db.Timestamp
   updatedAt      DateTime? @updatedAt @db.Timestamp
@@ -140,7 +144,7 @@ model Chat {
 model Contact {
   id            String    @id @default(cuid())
   remoteJid     String    @db.VarChar(100)
-  pushName      String?   @db.VarChar(100)
+  pushName      String?   @db.Text
   profilePicUrl String?   @db.VarChar(500)
   createdAt     DateTime? @default(now()) @db.Timestamp
   updatedAt     DateTime? @updatedAt @db.Timestamp
@@ -155,7 +159,7 @@ model Contact {
 model Message {
   id                           String          @id @default(cuid())
   key                          Json            @db.JsonB
-  pushName                     String?         @db.VarChar(100)
+  pushName                     String?         @db.Text
   participant                  String?         @db.VarChar(100)
   messageType                  String          @db.VarChar(100)
   message                      Json            @db.JsonB
@@ -178,6 +182,9 @@ model Message {
   session   IntegrationSession? @relation(fields: [sessionId], references: [id])
 
   @@index([instanceId])
+  @@index([instanceId, chatwootMessageId])
+  // Expression indexes on "key" (id, remoteJid, remoteJidAlt) are created in the migrations:
+  // Prisma cannot declare them here.
 }
 
 model MessageUpdate {

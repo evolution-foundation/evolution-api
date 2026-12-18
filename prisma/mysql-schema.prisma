@@ -5,12 +5,13 @@
 // Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
 
 generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client"
+  output   = "./generated/client"
+  runtime  = "nodejs"
 }
 
 datasource db {
   provider = "mysql"
-  url      = env("DATABASE_CONNECTION_URI")
 }
 
 enum InstanceConnectionStatus {
@@ -70,7 +71,7 @@ model Instance {
   integration             String?                  @db.VarChar(100)
   number                  String?                  @db.VarChar(100)
   businessId              String?                  @db.VarChar(100)
-  token                   String?                  @db.VarChar(255)
+  token                   String?                  @db.VarChar(500)
   clientName              String?                  @db.VarChar(100)
   disconnectionReasonCode Int?                     @db.Int
   disconnectionObject     Json?                    @db.Json
@@ -111,6 +112,10 @@ model Instance {
   Evoai                   Evoai[]
   EvoaiSetting            EvoaiSetting?
   Pusher                  Pusher?
+
+  @@index([clientName])
+  @@index([token])
+  @@index([number])
 }
 
 model Session {
@@ -124,7 +129,7 @@ model Session {
 model Chat {
   id             String    @id @default(cuid())
   remoteJid      String    @db.VarChar(100)
-  name           String?   @db.VarChar(100)
+  name           String?   @db.Text
   labels         Json?     @db.Json
   createdAt      DateTime? @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp
   updatedAt      DateTime? @updatedAt @db.Timestamp
@@ -140,7 +145,7 @@ model Chat {
 model Contact {
   id            String    @id @default(cuid())
   remoteJid     String    @db.VarChar(100)
-  pushName      String?   @db.VarChar(100)
+  pushName      String?   @db.Text
   profilePicUrl String?   @db.VarChar(500)
   createdAt     DateTime? @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp
   updatedAt     DateTime? @updatedAt @db.Timestamp
@@ -155,7 +160,7 @@ model Contact {
 model Message {
   id                           String          @id @default(cuid())
   key                          Json            @db.Json
-  pushName                     String?         @db.VarChar(100)
+  pushName                     String?         @db.Text
   participant                  String?         @db.VarChar(100)
   messageType                  String          @db.VarChar(100)
   message                      Json            @db.Json
@@ -249,6 +254,8 @@ model Label {
   updatedAt    DateTime  @updatedAt @db.Timestamp
   Instance     Instance  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
   instanceId   String
+
+  @@unique([labelId, instanceId])
 }
 
 model Proxy {
@@ -655,6 +662,7 @@ model IsOnWhatsapp {
   id         String   @id @default(cuid())
   remoteJid  String   @unique @db.VarChar(100)
   jidOptions String
+  lid        String?  @db.VarChar(100)
   createdAt  DateTime @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp
   updatedAt  DateTime @updatedAt @db.Timestamp
 }
@@ -754,4 +762,12 @@ model EvoaiSetting {
   evoaiIdFallback String?   @db.VarChar(100)
   Instance        Instance  @relation(fields: [instanceId], references: [id], onDelete: Cascade)
   instanceId      String    @unique
+}
+
+model RuntimeConfig {
+  id        Int      @id @default(autoincrement())
+  key       String   @unique @db.VarChar(100)
+  value     String   @db.Text
+  createdAt DateTime @default(dbgenerated("CURRENT_TIMESTAMP")) @db.Timestamp
+  updatedAt DateTime @updatedAt @db.Timestamp
 }

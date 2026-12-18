@@ -34,7 +34,6 @@ lerna-debug.log*
 # Project related
 /instances/*
 !/instances/.gitkeep
-/test/
 /src/env.yml
 /store
 *.env
@@ -46,3 +45,10 @@ lerna-debug.log*
 .tool-versions
 
 /prisma/migrations/*
+
+# Prisma 7: client gerado (TS) por provider — gerado via db:generate
+/prisma/generated/
+
+# Claude Code local settings
+.claude/
+_evo*

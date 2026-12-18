@@ -45,6 +45,10 @@ export class GroupSendInvite {
 export class GroupUpdateParticipantDto extends GroupJid {
   action: 'add' | 'remove' | 'promote' | 'demote';
   participants: string[];
+  /** Sends a private invite when an add action is blocked by WhatsApp privacy settings. */
+  inviteOnAddFailure?: boolean;
+  /** Optional caption used for the private invite message. */
+  inviteCaption?: string;
 }
 
 export class GroupUpdateSettingDto extends GroupJid {
@@ -53,4 +57,8 @@ export class GroupUpdateSettingDto extends GroupJid {
 
 export class GroupToggleEphemeralDto extends GroupJid {
   expiration: 0 | 86400 | 604800 | 7776000;
+}
+
+export class GroupUpdateMemberAddModeDto extends GroupJid {
+  mode: 'admin_add' | 'all_member_add';
 }

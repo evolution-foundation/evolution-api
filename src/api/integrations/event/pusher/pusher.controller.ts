@@ -70,6 +70,8 @@ export class PusherController extends EventController implements EventController
       data.pusher.events = [];
     } else if (data.pusher.events.length === 0) {
       data.pusher.events = EventController.events;
+    } else {
+      data.pusher.events = EventController.normalizeEvents(data.pusher.events);
     }
     const instance = await this.prisma.pusher.upsert({
       where: {

@@ -1,37 +1,24 @@
-import axios, { AxiosRequestConfig } from 'axios';
-import { fetchLatestBaileysVersion, WAVersion } from 'baileys';
+import axios from 'axios';
+import { DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion } from 'baileys';
 
-export const fetchLatestWaWebVersion = async (options: AxiosRequestConfig<{}>) => {
-  try {
-    const { data } = await axios.get('https://web.whatsapp.com/sw.js', {
-      ...options,
-      responseType: 'json',
-    });
+import { CacheService } from '../api/services/cache.service';
+import { CacheEngine } from '../cache/cacheengine';
+import { Baileys, configService } from '../config/env.config';
+import { Logger } from '../config/logger.config';
+import { createWaWebVersionResolver } from './waWebVersionResolver';
 
-    const regex = /\\?"client_revision\\?":\s*(\d+)/;
-    const match = data.match(regex);
+const MODULE_NAME = 'whatsapp-version';
+const baileysConfig = configService.get<Baileys>('BAILEYS');
 
-    if (!match?.[1]) {
-      return {
-        version: (await fetchLatestBaileysVersion()).version as WAVersion,
-        isLatest: false,
-        error: {
-          message: 'Could not find client revision in the fetched content',
-        },
-      };
-    }
-
-    const clientRevision = match[1];
-
-    return {
-      version: [2, 3000, +clientRevision] as WAVersion,
-      isLatest: true,
-    };
-  } catch (error) {
-    return {
-      version: (await fetchLatestBaileysVersion()).version as WAVersion,
-      isLatest: false,
-      error,
-    };
-  }
-};
+export const fetchLatestWaWebVersion = createWaWebVersionResolver({
+  async fetchSw(options) {
+    const { data } = await axios.get('https://web.whatsapp.com/sw.js', { ...options, responseType: 'json' });
+    return data;
+  },
+  fetchFallback: fetchLatestBaileysVersion,
+  getCache: () => new CacheService(new CacheEngine(configService, MODULE_NAME).getEngine()),
+  embeddedVersion: DEFAULT_CONNECTION_CONFIG.version,
+  manualVersion: baileysConfig.VERSION,
+  negativeTtlSeconds: baileysConfig.VERSION_NEGATIVE_TTL_SECONDS,
+  logger: new Logger(MODULE_NAME),
+});

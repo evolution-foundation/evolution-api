@@ -10,6 +10,7 @@ export type HttpServer = {
   URL: string;
   DISABLE_DOCS: boolean;
   DISABLE_MANAGER: boolean;
+  KEEPALIVE_TIMEOUT: number;
 };
 
 export type HttpMethods = 'POST' | 'GET' | 'PUT' | 'DELETE';
@@ -86,11 +87,12 @@ export type EventsRabbitmq = {
   LABELS_EDIT: boolean;
   LABELS_ASSOCIATION: boolean;
   GROUPS_UPSERT: boolean;
-  GROUP_UPDATE: boolean;
+  GROUPS_UPDATE: boolean;
   GROUP_PARTICIPANTS_UPDATE: boolean;
   CALL: boolean;
   TYPEBOT_START: boolean;
   TYPEBOT_CHANGE_STATUS: boolean;
+  MESSAGING_HISTORY_SET: boolean;
 };
 
 export type Rabbitmq = {
@@ -121,6 +123,7 @@ export type Sqs = {
   SECRET_ACCESS_KEY: string;
   ACCOUNT_ID: string;
   REGION: string;
+  BASE_URL: string;
   MAX_PAYLOAD_SIZE: number;
   EVENTS: {
     APPLICATION_STARTUP: boolean;
@@ -150,6 +153,7 @@ export type Sqs = {
     SEND_MESSAGE: boolean;
     TYPEBOT_CHANGE_STATUS: boolean;
     TYPEBOT_START: boolean;
+    MESSAGING_HISTORY_SET: boolean;
   };
 };
 
@@ -194,6 +198,14 @@ export type WaBusiness = {
   LANGUAGE: string;
 };
 
+export type EvolutionHub = {
+  URL: string;
+  API_KEY: string;
+  WEBHOOK_SECRET: string;
+  TOKEN_WEBHOOK: string;
+  FRONTEND_URL: string;
+};
+
 export type EventsWebhook = {
   APPLICATION_STARTUP: boolean;
   INSTANCE_CREATE: boolean;
@@ -218,11 +230,12 @@ export type EventsWebhook = {
   LABELS_EDIT: boolean;
   LABELS_ASSOCIATION: boolean;
   GROUPS_UPSERT: boolean;
-  GROUP_UPDATE: boolean;
+  GROUPS_UPDATE: boolean;
   GROUP_PARTICIPANTS_UPDATE: boolean;
   CALL: boolean;
   TYPEBOT_START: boolean;
   TYPEBOT_CHANGE_STATUS: boolean;
+  MESSAGING_HISTORY_SET: boolean;
   ERRORS: boolean;
   ERRORS_WEBHOOK: string;
 };
@@ -251,11 +264,12 @@ export type EventsPusher = {
   LABELS_EDIT: boolean;
   LABELS_ASSOCIATION: boolean;
   GROUPS_UPSERT: boolean;
-  GROUP_UPDATE: boolean;
+  GROUPS_UPDATE: boolean;
   GROUP_PARTICIPANTS_UPDATE: boolean;
   CALL: boolean;
   TYPEBOT_START: boolean;
   TYPEBOT_CHANGE_STATUS: boolean;
+  MESSAGING_HISTORY_SET: boolean;
 };
 
 export type ApiKey = { KEY: string };
@@ -313,7 +327,13 @@ export type Webhook = {
 };
 export type Pusher = { ENABLED: boolean; GLOBAL?: GlobalPusher; EVENTS: EventsPusher };
 export type ConfigSessionPhone = { CLIENT: string; NAME: string };
+export type Baileys = {
+  VERSION?: string;
+  VERSION_NEGATIVE_TTL_SECONDS: number;
+  RECONNECT: { MAX_ATTEMPTS: number; CIRCUIT_MAX_DROPS: number; CIRCUIT_WINDOW_MS: number; STABLE_MS: number };
+};
 export type QrCode = { LIMIT: number; COLOR: string };
+export type EvolutionBot = { ENABLED: boolean };
 export type Typebot = { ENABLED: boolean; API_VERSION: string; SEND_MEDIA_BASE64: boolean };
 export type Chatwoot = {
   ENABLED: boolean;
@@ -368,6 +388,11 @@ export type Proxy = {
   PROTOCOL?: string;
   USERNAME?: string;
   PASSWORD?: string;
+  CONNECT_TIMEOUT_MS: number;
+};
+
+export type Outbound = {
+  ALLOW_PRIVATE_NETWORK: boolean;
 };
 
 export type AudioConverter = {
@@ -393,6 +418,10 @@ export type Production = boolean;
 
 export interface Env {
   SERVER: HttpServer;
+  BOOT: {
+    CONNECT_CONCURRENCY: number;
+    CONNECT_JITTER_MS: number;
+  };
   CORS: Cors;
   SSL_CONF: SslConf;
   PROVIDER: ProviderSession;
@@ -403,6 +432,7 @@ export interface Env {
   KAFKA: Kafka;
   WEBSOCKET: Websocket;
   WA_BUSINESS: WaBusiness;
+  EVOLUTION_HUB: EvolutionHub;
   LOG: Log;
   DEL_INSTANCE: DelInstance;
   DEL_TEMP_INSTANCES: boolean;
@@ -410,7 +440,9 @@ export interface Env {
   WEBHOOK: Webhook;
   PUSHER: Pusher;
   CONFIG_SESSION_PHONE: ConfigSessionPhone;
+  BAILEYS: Baileys;
   QRCODE: QrCode;
+  EVOLUTIONBOT: EvolutionBot;
   TYPEBOT: Typebot;
   CHATWOOT: Chatwoot;
   OPENAI: Openai;
@@ -424,6 +456,7 @@ export interface Env {
   METRICS: Metrics;
   TELEMETRY: Telemetry;
   PROXY: Proxy;
+  OUTBOUND: Outbound;
   AUDIO_CONVERTER: AudioConverter;
   FACEBOOK: Facebook;
   SENTRY: Sentry;
@@ -432,6 +465,11 @@ export interface Env {
 }
 
 export type Key = keyof Env;
+
+function nonNegativeInteger(value: string | undefined, fallback: number) {
+  const parsed = Number(value?.trim() || NaN);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 export class ConfigService {
   constructor() {
@@ -454,6 +492,19 @@ export class ConfigService {
   }
 
   private envProcess(): Env {
+    // Must exceed the idle timeout of pooled clients (Go net/http: 90 s) so the client closes idle sockets first.
+    // Only positive integers are accepted; 0 would disable the timeout and negatives break headersTimeout.
+    const keepAliveTimeout = Number.parseInt(process.env?.SERVER_KEEPALIVE_TIMEOUT);
+
+    // Off by default: a deadline would start failing proxies that take longer to open a tunnel today.
+    const proxyConnectTimeout = Number(process.env.PROXY_CONNECT_TIMEOUT_MS?.trim() || '0');
+    const proxyConnectTimeoutMs =
+      Number.isInteger(proxyConnectTimeout) && proxyConnectTimeout >= 0 && proxyConnectTimeout <= 2_147_483_647
+        ? proxyConnectTimeout
+        : 0;
+
+    const versionNegativeTtl = Number(process.env.CONFIG_BAILEYS_VERSION_NEGATIVE_TTL_SECONDS);
+
     return {
       SERVER: {
         NAME: process.env?.SERVER_NAME || 'evolution',
@@ -462,6 +513,11 @@ export class ConfigService {
         URL: process.env.SERVER_URL,
         DISABLE_DOCS: process.env?.SERVER_DISABLE_DOCS === 'true',
         DISABLE_MANAGER: process.env?.SERVER_DISABLE_MANAGER === 'true',
+        KEEPALIVE_TIMEOUT: Number.isInteger(keepAliveTimeout) && keepAliveTimeout > 0 ? keepAliveTimeout : 95000,
+      },
+      BOOT: {
+        CONNECT_CONCURRENCY: Math.max(0, Number.parseInt(process.env.BOOT_CONNECT_CONCURRENCY, 10) || 0),
+        CONNECT_JITTER_MS: Math.max(0, Number.parseInt(process.env.BOOT_CONNECT_JITTER_MS, 10) || 0),
       },
       CORS: {
         ORIGIN: process.env.CORS_ORIGIN?.split(',') || ['*'],
@@ -532,11 +588,12 @@ export class ConfigService {
           LABELS_EDIT: process.env?.RABBITMQ_EVENTS_LABELS_EDIT === 'true',
           LABELS_ASSOCIATION: process.env?.RABBITMQ_EVENTS_LABELS_ASSOCIATION === 'true',
           GROUPS_UPSERT: process.env?.RABBITMQ_EVENTS_GROUPS_UPSERT === 'true',
-          GROUP_UPDATE: process.env?.RABBITMQ_EVENTS_GROUPS_UPDATE === 'true',
+          GROUPS_UPDATE: process.env?.RABBITMQ_EVENTS_GROUPS_UPDATE === 'true',
           GROUP_PARTICIPANTS_UPDATE: process.env?.RABBITMQ_EVENTS_GROUP_PARTICIPANTS_UPDATE === 'true',
           CALL: process.env?.RABBITMQ_EVENTS_CALL === 'true',
           TYPEBOT_START: process.env?.RABBITMQ_EVENTS_TYPEBOT_START === 'true',
           TYPEBOT_CHANGE_STATUS: process.env?.RABBITMQ_EVENTS_TYPEBOT_CHANGE_STATUS === 'true',
+          MESSAGING_HISTORY_SET: process.env?.RABBITMQ_EVENTS_MESSAGING_HISTORY_SET === 'true',
         },
       },
       NATS: {
@@ -569,11 +626,12 @@ export class ConfigService {
           LABELS_EDIT: process.env?.NATS_EVENTS_LABELS_EDIT === 'true',
           LABELS_ASSOCIATION: process.env?.NATS_EVENTS_LABELS_ASSOCIATION === 'true',
           GROUPS_UPSERT: process.env?.NATS_EVENTS_GROUPS_UPSERT === 'true',
-          GROUP_UPDATE: process.env?.NATS_EVENTS_GROUPS_UPDATE === 'true',
+          GROUPS_UPDATE: process.env?.NATS_EVENTS_GROUPS_UPDATE === 'true',
           GROUP_PARTICIPANTS_UPDATE: process.env?.NATS_EVENTS_GROUP_PARTICIPANTS_UPDATE === 'true',
           CALL: process.env?.NATS_EVENTS_CALL === 'true',
           TYPEBOT_START: process.env?.NATS_EVENTS_TYPEBOT_START === 'true',
           TYPEBOT_CHANGE_STATUS: process.env?.NATS_EVENTS_TYPEBOT_CHANGE_STATUS === 'true',
+          MESSAGING_HISTORY_SET: process.env?.NATS_EVENTS_MESSAGING_HISTORY_SET === 'true',
         },
       },
       SQS: {
@@ -585,6 +643,7 @@ export class ConfigService {
         SECRET_ACCESS_KEY: process.env.SQS_SECRET_ACCESS_KEY || '',
         ACCOUNT_ID: process.env.SQS_ACCOUNT_ID || '',
         REGION: process.env.SQS_REGION || '',
+        BASE_URL: process.env.SQS_BASE_URL || '',
         MAX_PAYLOAD_SIZE: Number.parseInt(process.env.SQS_MAX_PAYLOAD_SIZE ?? '1048576'),
         EVENTS: {
           APPLICATION_STARTUP: process.env?.SQS_GLOBAL_APPLICATION_STARTUP === 'true',
@@ -614,6 +673,7 @@ export class ConfigService {
           SEND_MESSAGE: process.env?.SQS_GLOBAL_SEND_MESSAGE === 'true',
           TYPEBOT_CHANGE_STATUS: process.env?.SQS_GLOBAL_TYPEBOT_CHANGE_STATUS === 'true',
           TYPEBOT_START: process.env?.SQS_GLOBAL_TYPEBOT_START === 'true',
+          MESSAGING_HISTORY_SET: process.env?.SQS_GLOBAL_MESSAGING_HISTORY_SET === 'true',
         },
       },
       KAFKA: {
@@ -652,11 +712,12 @@ export class ConfigService {
           LABELS_EDIT: process.env?.KAFKA_EVENTS_LABELS_EDIT === 'true',
           LABELS_ASSOCIATION: process.env?.KAFKA_EVENTS_LABELS_ASSOCIATION === 'true',
           GROUPS_UPSERT: process.env?.KAFKA_EVENTS_GROUPS_UPSERT === 'true',
-          GROUP_UPDATE: process.env?.KAFKA_EVENTS_GROUPS_UPDATE === 'true',
+          GROUPS_UPDATE: process.env?.KAFKA_EVENTS_GROUPS_UPDATE === 'true',
           GROUP_PARTICIPANTS_UPDATE: process.env?.KAFKA_EVENTS_GROUP_PARTICIPANTS_UPDATE === 'true',
           CALL: process.env?.KAFKA_EVENTS_CALL === 'true',
           TYPEBOT_START: process.env?.KAFKA_EVENTS_TYPEBOT_START === 'true',
           TYPEBOT_CHANGE_STATUS: process.env?.KAFKA_EVENTS_TYPEBOT_CHANGE_STATUS === 'true',
+          MESSAGING_HISTORY_SET: process.env?.KAFKA_EVENTS_MESSAGING_HISTORY_SET === 'true',
         },
         SASL:
           process.env?.KAFKA_SASL_ENABLED === 'true'
@@ -717,11 +778,12 @@ export class ConfigService {
           LABELS_EDIT: process.env?.PUSHER_EVENTS_LABELS_EDIT === 'true',
           LABELS_ASSOCIATION: process.env?.PUSHER_EVENTS_LABELS_ASSOCIATION === 'true',
           GROUPS_UPSERT: process.env?.PUSHER_EVENTS_GROUPS_UPSERT === 'true',
-          GROUP_UPDATE: process.env?.PUSHER_EVENTS_GROUPS_UPDATE === 'true',
+          GROUPS_UPDATE: process.env?.PUSHER_EVENTS_GROUPS_UPDATE === 'true',
           GROUP_PARTICIPANTS_UPDATE: process.env?.PUSHER_EVENTS_GROUP_PARTICIPANTS_UPDATE === 'true',
           CALL: process.env?.PUSHER_EVENTS_CALL === 'true',
           TYPEBOT_START: process.env?.PUSHER_EVENTS_TYPEBOT_START === 'true',
           TYPEBOT_CHANGE_STATUS: process.env?.PUSHER_EVENTS_TYPEBOT_CHANGE_STATUS === 'true',
+          MESSAGING_HISTORY_SET: process.env?.PUSHER_EVENTS_MESSAGING_HISTORY_SET === 'true',
         },
       },
       WA_BUSINESS: {
@@ -729,6 +791,13 @@ export class ConfigService {
         URL: process.env.WA_BUSINESS_URL || 'https://graph.facebook.com',
         VERSION: process.env.WA_BUSINESS_VERSION || 'v18.0',
         LANGUAGE: process.env.WA_BUSINESS_LANGUAGE || 'en',
+      },
+      EVOLUTION_HUB: {
+        URL: process.env.EVOLUTION_HUB_URL || 'https://api.evohub.ai',
+        API_KEY: process.env.EVOLUTION_HUB_API_KEY || '',
+        WEBHOOK_SECRET: process.env.EVOLUTION_HUB_WEBHOOK_SECRET || '',
+        TOKEN_WEBHOOK: process.env.EVOLUTION_HUB_TOKEN_WEBHOOK || 'evolution',
+        FRONTEND_URL: process.env.EVOLUTION_HUB_FRONTEND_URL || 'https://app.evohub.evolutionfoundation.com.br',
       },
       LOG: {
         LEVEL:
@@ -774,11 +843,12 @@ export class ConfigService {
           LABELS_EDIT: process.env?.WEBHOOK_EVENTS_LABELS_EDIT === 'true',
           LABELS_ASSOCIATION: process.env?.WEBHOOK_EVENTS_LABELS_ASSOCIATION === 'true',
           GROUPS_UPSERT: process.env?.WEBHOOK_EVENTS_GROUPS_UPSERT === 'true',
-          GROUP_UPDATE: process.env?.WEBHOOK_EVENTS_GROUPS_UPDATE === 'true',
+          GROUPS_UPDATE: process.env?.WEBHOOK_EVENTS_GROUPS_UPDATE === 'true',
           GROUP_PARTICIPANTS_UPDATE: process.env?.WEBHOOK_EVENTS_GROUP_PARTICIPANTS_UPDATE === 'true',
           CALL: process.env?.WEBHOOK_EVENTS_CALL === 'true',
           TYPEBOT_START: process.env?.WEBHOOK_EVENTS_TYPEBOT_START === 'true',
           TYPEBOT_CHANGE_STATUS: process.env?.WEBHOOK_EVENTS_TYPEBOT_CHANGE_STATUS === 'true',
+          MESSAGING_HISTORY_SET: process.env?.WEBHOOK_EVENTS_MESSAGING_HISTORY_SET === 'true',
           ERRORS: process.env?.WEBHOOK_EVENTS_ERRORS === 'true',
           ERRORS_WEBHOOK: process.env?.WEBHOOK_EVENTS_ERRORS_WEBHOOK || '',
         },
@@ -800,9 +870,24 @@ export class ConfigService {
         CLIENT: process.env?.CONFIG_SESSION_PHONE_CLIENT || 'Evolution API',
         NAME: process.env?.CONFIG_SESSION_PHONE_NAME || 'Chrome',
       },
+      BAILEYS: {
+        VERSION: process.env?.CONFIG_BAILEYS_VERSION,
+        VERSION_NEGATIVE_TTL_SECONDS:
+          Number.isSafeInteger(versionNegativeTtl) && versionNegativeTtl > 0 ? versionNegativeTtl : 0,
+        RECONNECT: {
+          MAX_ATTEMPTS: nonNegativeInteger(process.env.CONFIG_RECONNECT_MAX_ATTEMPTS, 0),
+          CIRCUIT_MAX_DROPS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_MAX_DROPS, 0),
+          CIRCUIT_WINDOW_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_WINDOW_MS, 1_800_000),
+          STABLE_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_STABLE_MS, 120_000),
+        },
+      },
       QRCODE: {
         LIMIT: Number.parseInt(process.env.QRCODE_LIMIT) || 30,
         COLOR: process.env.QRCODE_COLOR || '#198754',
+      },
+      EVOLUTIONBOT: {
+        // On unless turned off: EvolutionBot ran unconditionally before this variable existed.
+        ENABLED: process.env?.EVOLUTIONBOT_ENABLED !== 'false',
       },
       TYPEBOT: {
         ENABLED: process.env?.TYPEBOT_ENABLED === 'true',
@@ -849,7 +934,7 @@ export class ConfigService {
         },
         LOCAL: {
           ENABLED: process.env?.CACHE_LOCAL_ENABLED === 'true',
-          TTL: Number.parseInt(process.env?.CACHE_REDIS_TTL) || 86400,
+          TTL: nonNegativeInteger(process.env?.CACHE_LOCAL_TTL, 86400),
         },
       },
       S3: {
@@ -887,6 +972,10 @@ export class ConfigService {
         PROTOCOL: process.env?.PROXY_PROTOCOL,
         USERNAME: process.env?.PROXY_USERNAME,
         PASSWORD: process.env?.PROXY_PASSWORD,
+        CONNECT_TIMEOUT_MS: proxyConnectTimeoutMs,
+      },
+      OUTBOUND: {
+        ALLOW_PRIVATE_NETWORK: process.env?.OUTBOUND_ALLOW_PRIVATE_NETWORK === 'true',
       },
       AUDIO_CONVERTER: {
         API_URL: process.env?.API_AUDIO_CONVERTER,

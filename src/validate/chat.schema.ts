@@ -63,6 +63,28 @@ export const readMessageSchema: JSONSchema7 = {
   required: ['readMessages'],
 };
 
+export const markMessageAsPlayedSchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    playedMessages: {
+      type: 'array',
+      minItems: 1,
+      uniqueItems: true,
+      items: {
+        properties: {
+          id: { type: 'string' },
+          fromMe: { type: 'boolean', enum: [true, false] },
+          remoteJid: { type: 'string' },
+        },
+        required: ['id', 'fromMe', 'remoteJid'],
+        ...isNotEmpty('id', 'remoteJid'),
+      },
+    },
+  },
+  required: ['playedMessages'],
+};
+
 export const archiveChatSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',
@@ -297,6 +319,19 @@ export const profileNameSchema: JSONSchema7 = {
   ...isNotEmpty('name'),
 };
 
+export const updateContactSchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    number: { type: 'string' },
+    fullName: { type: 'string' },
+    firstName: { type: 'string' },
+    saveOnPrimaryAddressbook: { type: 'boolean' },
+  },
+  required: ['number', 'fullName'],
+  ...isNotEmpty('number', 'fullName'),
+};
+
 export const profileStatusSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',
@@ -315,4 +350,13 @@ export const profileSchema: JSONSchema7 = {
     status: { type: 'string' },
     isBusiness: { type: 'boolean' },
   },
+};
+
+export const fetchLidSchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    number: { type: 'string' },
+  },
+  required: ['number'],
 };

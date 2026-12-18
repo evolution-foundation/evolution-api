@@ -15,5 +15,7 @@ export interface ICache {
 
   hDelete(key: string, field: string): Promise<any>;
 
+  hFields(key: string, prefix: string): Promise<string[]>;
+
   deleteAll(appendCriteria?: string): Promise<number>;
 }
