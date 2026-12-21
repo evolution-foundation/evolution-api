@@ -389,11 +389,11 @@ describe('ChatwootService.eventWhatsapp in a group', () => {
   const unparsableLid = '214830120218799@lid';
 
   function groupService() {
-    const { service } = buildService();
+    const { service, waInstance } = buildService();
     vi.spyOn(service, 'createConversation').mockResolvedValue(42);
     vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
     const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
-    return { service, createMessage };
+    return { service, waInstance, createMessage };
   }
 
   it('forwards a message sent from the phone when the owner participant is a LID', async () => {
@@ -467,5 +467,52 @@ describe('ChatwootService.eventWhatsapp in a group', () => {
     });
 
     expect(createMessage.mock.calls[0][2]).toBe('**+55 11 90000 0004 - Maria:**\n\noi');
+  });
+
+  it.each([
+    ['only the name', 'Maria', '**Maria:**\n\noi'],
+    ['no label when there is no name either', undefined, 'oi'],
+  ])('shows %s when the key has no participant', async (_case, pushName, content) => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'G-NO-PART-1', remoteJid: group, fromMe: false },
+      pushName,
+      message: { conversation: 'oi' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage.mock.calls[0][2]).toBe(content);
+  });
+
+  it.each([
+    ['with a caption', 'foto', '**Maria:**\n\nfoto'],
+    ['without a caption', undefined, '**Maria:**'],
+  ])('shows only the name on media %s when the key has no participant', async (_case, caption, content) => {
+    const { service, waInstance } = groupService();
+    (waInstance as any).getBase64FromMediaMessage = vi.fn(async () => ({ base64: '', mimetype: 'image/png' }));
+    const sendData = vi.spyOn(service, 'sendData').mockResolvedValue({ id: 1 });
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'G-NO-PART-2', remoteJid: group, fromMe: false },
+      pushName: 'Maria',
+      message: { imageMessage: { caption } },
+      messageType: 'imageMessage',
+    });
+
+    expect(sendData.mock.calls[0][4]).toBe(content);
+  });
+
+  it('forwards a message sent through the API, whose key has no participant', async () => {
+    const { service, createMessage } = groupService();
+
+    await service.eventWhatsapp('send.message', instance, {
+      key: { id: 'G-API-1', remoteJid: group, fromMe: true },
+      pushName: 'Você',
+      message: { conversation: 'enviado pela API' },
+      messageType: 'conversation',
+    });
+
+    expect(createMessage.mock.calls[0][2]).toBe('enviado pela API');
   });
 });
