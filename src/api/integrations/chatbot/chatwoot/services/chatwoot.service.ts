@@ -2384,6 +2384,31 @@ export class ChatwootService {
     return messageContent;
   }
 
+  /**
+   * The number shown before the sender's name on a group message. A LID is not a phone number: its
+   * digits either do not parse (libphonenumber-js returns undefined) or parse into a number that is
+   * not the sender's, so show them as they are. A phone number that does not parse falls back to its
+   * digits too, instead of throwing and dropping the message. Empty when the key has no participant.
+   */
+  private groupParticipantPhone(key: WAMessageKey): string {
+    const participant =
+      key.addressingMode === 'lid' && !key.fromMe && key.participantAlt ? key.participantAlt : key.participant;
+    const rawPhoneNumber = (participant ?? '').split('@')[0].split(':')[0];
+
+    if (participant?.endsWith('@lid')) {
+      return rawPhoneNumber;
+    }
+
+    return parsePhoneNumberFromString(`+${rawPhoneNumber}`)?.formatInternational() ?? rawPhoneNumber;
+  }
+
+  /** The bold "number - name:" line above a group message, with only the parts the message carries. */
+  private groupSenderLabel(key: WAMessageKey, pushName?: string): string {
+    const sender = [this.groupParticipantPhone(key), pushName].filter(Boolean).join(' - ');
+
+    return sender ? `**${sender}:**` : '';
+  }
+
   public async eventWhatsapp(event: string, instance: InstanceDto, body: any) {
     try {
       const waInstance = this.waMonitor.waInstances[instance.instanceName];
@@ -2556,19 +2581,10 @@ export class ChatwootService {
           fileStream.push(null);
 
           if (body.key.remoteJid.includes('@g.us')) {
-            const participantName = body.pushName;
-            const rawPhoneNumber =
-              body.key.addressingMode === 'lid' && !body.key.fromMe && body.key.participantAlt
-                ? body.key.participantAlt.split('@')[0].split(':')[0]
-                : body.key.participant.split('@')[0].split(':')[0];
-            const formattedPhoneNumber = parsePhoneNumberFromString(`+${rawPhoneNumber}`).formatInternational();
-
             let content: string;
 
             if (!body.key.fromMe) {
-              content = bodyMessage
-                ? `**${formattedPhoneNumber} - ${participantName}:**\n\n${bodyMessage}`
-                : `**${formattedPhoneNumber} - ${participantName}:**`;
+              content = [this.groupSenderLabel(body.key, body.pushName), bodyMessage].filter(Boolean).join('\n\n');
             } else {
               content = bodyMessage || '';
             }
@@ -2777,17 +2793,10 @@ export class ChatwootService {
         }
 
         if (body.key.remoteJid.includes('@g.us')) {
-          const participantName = body.pushName;
-          const rawPhoneNumber =
-            body.key.addressingMode === 'lid' && !body.key.fromMe && body.key.participantAlt
-              ? body.key.participantAlt.split('@')[0].split(':')[0]
-              : body.key.participant.split('@')[0].split(':')[0];
-          const formattedPhoneNumber = parsePhoneNumberFromString(`+${rawPhoneNumber}`).formatInternational();
-
           let content: string;
 
           if (!body.key.fromMe) {
-            content = `**${formattedPhoneNumber} - ${participantName}:**\n\n${bodyMessage}`;
+            content = [this.groupSenderLabel(body.key, body.pushName), bodyMessage].filter(Boolean).join('\n\n');
           } else {
             content = `${bodyMessage}`;
           }
