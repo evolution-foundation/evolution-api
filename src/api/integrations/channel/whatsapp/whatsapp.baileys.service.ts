@@ -168,7 +168,12 @@ import sharp from 'sharp';
 import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
-import { isLogoutStreamError, ReconnectCircuit, reconnectDelayMs } from './baileys-reconnect';
+import {
+  decideReconnectAfterFailure,
+  isLogoutStreamError,
+  ReconnectCircuit,
+  reconnectDelayMs,
+} from './baileys-reconnect';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { shouldPersistConnectionStatus } from './helpers/connectionStatus.helper';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
@@ -662,12 +667,7 @@ export class BaileysStartupService extends ChannelStartupService {
         });
       } else if (delayMs !== false) {
         this.reconnectAttempts++;
-        clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(async () => {
-          this.reconnectTimer = undefined;
-          if (this.isDeleting || this.endSession || eventOrder !== this.connectionEventOrder) return;
-          await this.connectToWhatsapp(this.phoneNumber);
-        }, delayMs);
+        this.scheduleReconnect(delayMs, eventOrder);
         await this.persistConnectionStatus('close', eventOrder);
       } else {
         this.logger.info(`Skipping reconnection for status code ${statusCode}`);
@@ -1002,6 +1002,58 @@ export class BaileysStartupService extends ChannelStartupService {
     this.phoneNumber = number;
 
     return this.client;
+  }
+
+  /**
+   * Reconnects after `delayMs`. If the attempt itself throws (e.g. the auth state could not be loaded because the
+   * database or Redis was briefly unreachable), no socket exists and no new `close` event will come, so the failure is
+   * retried with the same backoff instead of being left as an unhandled rejection with the instance stuck on `open`.
+   */
+  private scheduleReconnect(delayMs: number, eventOrder: number) {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = undefined;
+      if (this.isDeleting || this.endSession || eventOrder !== this.connectionEventOrder) return;
+      try {
+        await this.connectToWhatsapp(this.phoneNumber);
+      } catch (error) {
+        await this.onReconnectFailed(error, eventOrder);
+      }
+    }, delayMs);
+  }
+
+  private async onReconnectFailed(error: unknown, eventOrder: number) {
+    if (this.isDeleting || this.endSession || eventOrder !== this.connectionEventOrder) return;
+
+    const decision = decideReconnectAfterFailure(this.reconnectCircuit, this.reconnectAttempts + 1);
+    if (decision.action === 'retry') {
+      this.reconnectAttempts++;
+      this.logger.warn({
+        message: 'Reconnect attempt failed; retrying',
+        error: String(error),
+        attempts: this.reconnectAttempts,
+        delayMs: decision.delayMs,
+        instanceName: this.instance.name,
+      });
+      this.scheduleReconnect(decision.delayMs, eventOrder);
+      return;
+    }
+
+    this.logger.warn({
+      message: 'Reconnect attempt failed; automatic reconnect limit reached',
+      error: String(error),
+      reason: decision.reason,
+      attempts: this.reconnectAttempts,
+      instanceName: this.instance.name,
+    });
+    this.stateConnection = { state: 'close', statusReason: 500 };
+    await this.persistConnectionStatus('close', eventOrder);
+    if (eventOrder !== this.connectionEventOrder) return;
+    this.sendDataWebhook(Events.CONNECTION_UPDATE, {
+      instance: this.instance.name,
+      ...this.stateConnection,
+      reconnectStopped: decision.reason,
+    });
   }
 
   public async connectToWhatsapp(number?: string): Promise<WASocket> {

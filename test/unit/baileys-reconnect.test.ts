@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  decideReconnectAfterFailure,
   isLogoutStreamError,
   ReconnectCircuit,
   reconnectDelayMs,
@@ -104,6 +105,29 @@ describe('ReconnectCircuit', () => {
     stable.opened();
     time.advance(1_000);
     expect(stable.allow(1)).toBe('retry');
+  });
+});
+
+describe('decideReconnectAfterFailure', () => {
+  const limits = { MAX_ATTEMPTS: 0, CIRCUIT_MAX_DROPS: 0, CIRCUIT_WINDOW_MS: 1_800_000, STABLE_MS: 120_000 };
+
+  it('retries a failed reconnect with the same backoff, up to one minute', () => {
+    const circuit = new ReconnectCircuit(limits);
+    expect(
+      [1, 2, 3, 6, 10].map((attempt) => decideReconnectAfterFailure(circuit, attempt)),
+    ).toEqual([3_000, 6_000, 12_000, 60_000, 60_000].map((delayMs) => ({ action: 'retry', delayMs })));
+  });
+
+  it('stops at the configured attempt limit so clients can see the instance is closed', () => {
+    const circuit = new ReconnectCircuit({ ...limits, MAX_ATTEMPTS: 2 });
+    expect(decideReconnectAfterFailure(circuit, 2)).toEqual({ action: 'retry', delayMs: 6_000 });
+    expect(decideReconnectAfterFailure(circuit, 3)).toEqual({ action: 'stop', reason: 'attemptLimit' });
+  });
+
+  it('stops when the circuit opens', () => {
+    const circuit = new ReconnectCircuit({ ...limits, CIRCUIT_MAX_DROPS: 2 });
+    expect(decideReconnectAfterFailure(circuit, 1).action).toBe('retry');
+    expect(decideReconnectAfterFailure(circuit, 2)).toEqual({ action: 'stop', reason: 'circuitOpen' });
   });
 });
 
