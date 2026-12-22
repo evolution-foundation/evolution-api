@@ -5722,9 +5722,10 @@ export class BaileysStartupService extends ChannelStartupService {
       );
     }
 
-    const allGroups = await this?.client?.groupFetchAllParticipating();
+    const client = this?.client;
+    const allGroups = await client?.groupFetchAllParticipating();
     const groups = allGroups ? Object.values(allGroups) : [];
-    const lidMapping = this?.client?.signalRepository?.lidMapping;
+    const lidMapping = client?.signalRepository?.lidMapping;
 
     return await filterGroupsByParticipant(groups, target, lidMapping);
   }

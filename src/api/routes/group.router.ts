@@ -100,6 +100,15 @@ export class GroupRouter extends RouterBroker {
 
         res.status(HttpStatus.OK).json(response);
       })
+      /**
+       * @route GET /group/fetchGroupsByParticipant/:instanceName
+       * @description List groups that a given participant (phone number or LID) belongs to
+       * @param {string} instanceName - Instance name
+       * @param {string} participant - Query parameter with participant phone number or LID
+       * @returns {Array<{ id: string; subject: string }>} Matching group IDs and subjects
+       * @throws {400} Missing/malformed participant or unsupported channel
+       * @throws {401} Unauthorized
+       */
       .get(this.routerPath('fetchGroupsByParticipant'), ...guards, async (req, res) => {
         const response = await this.participantQueryValidate<FetchGroupsByParticipant>({
           request: req,

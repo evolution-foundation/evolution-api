@@ -215,18 +215,33 @@ export async function filterGroupsByParticipant(
     }
   }
 
-  // Pass 1: enrich phone <-> LID correlation from group participants that expose both fields
-  for (const group of groups) {
-    if (!group?.participants) continue;
-    for (const participant of group.participants) {
-      const { phones, lids } = extractParticipantIdentities(participant);
-      const phoneMatches = phones.some((p) => targetPhones.has(p));
-      const lidMatches = lids.some((l) => targetLids.has(l));
-      if (phoneMatches) {
-        for (const l of lids) targetLids.add(l);
-      }
-      if (lidMatches) {
-        for (const p of phones) targetPhones.add(p);
+  // Pass 1: enrich phone <-> LID correlation until fixed point so multi-link chains
+  // across groups propagate regardless of group iteration order.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const group of groups) {
+      if (!group?.participants) continue;
+      for (const participant of group.participants) {
+        const { phones, lids } = extractParticipantIdentities(participant);
+        const phoneMatches = phones.some((p) => targetPhones.has(p));
+        const lidMatches = lids.some((l) => targetLids.has(l));
+        if (phoneMatches) {
+          for (const l of lids) {
+            if (!targetLids.has(l)) {
+              targetLids.add(l);
+              changed = true;
+            }
+          }
+        }
+        if (lidMatches) {
+          for (const p of phones) {
+            if (!targetPhones.has(p)) {
+              targetPhones.add(p);
+              changed = true;
+            }
+          }
+        }
       }
     }
   }

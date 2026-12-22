@@ -170,6 +170,28 @@ describe('groupParticipantMatcher helper (#2913)', () => {
       workingLidMapping,
     );
     expect(byLid).toEqual([{ id: '120363000000000009@g.us', subject: 'Legacy PN Group' }]);
+
+    // Chained multi-group identity propagation regardless of group order
+    const chainedGroups: GroupMetadataLike[] = [
+      {
+        id: '120363000000000010@g.us',
+        subject: 'Earlier LID-Only Group',
+        participants: [{ id: '777666555444333@lid' }],
+      },
+      {
+        id: '120363000000000011@g.us',
+        subject: 'Bridge Group',
+        participants: [{ lid: '777666555444333@lid', phoneNumber: '5511977770000@s.whatsapp.net' }],
+      },
+    ];
+    const chainedMatches = await filterGroupsByParticipant(
+      chainedGroups,
+      parseParticipantQuery('5511977770000')!,
+    );
+    expect(chainedMatches).toEqual([
+      { id: '120363000000000010@g.us', subject: 'Earlier LID-Only Group' },
+      { id: '120363000000000011@g.us', subject: 'Bridge Group' },
+    ]);
   });
 });
 
