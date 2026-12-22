@@ -2,6 +2,7 @@ import { RouterBroker } from '@api/abstract/abstract.router';
 import {
   AcceptGroupInvite,
   CreateGroupDto,
+  FetchGroupsByParticipant,
   GetParticipant,
   GroupDescriptionDto,
   GroupInvite,
@@ -18,6 +19,7 @@ import { groupController } from '@api/server.module';
 import {
   AcceptGroupInviteSchema,
   createGroupSchema,
+  fetchGroupsByParticipantSchema,
   getParticipantsSchema,
   groupInviteSchema,
   groupJidSchema,
@@ -94,6 +96,16 @@ export class GroupRouter extends RouterBroker {
           schema: getParticipantsSchema,
           ClassRef: GetParticipant,
           execute: (instance, data) => groupController.fetchAllGroups(instance, data),
+        });
+
+        res.status(HttpStatus.OK).json(response);
+      })
+      .get(this.routerPath('fetchGroupsByParticipant'), ...guards, async (req, res) => {
+        const response = await this.participantQueryValidate<FetchGroupsByParticipant>({
+          request: req,
+          schema: fetchGroupsByParticipantSchema,
+          ClassRef: FetchGroupsByParticipant,
+          execute: (instance, data) => groupController.fetchGroupsByParticipant(instance, data),
         });
 
         res.status(HttpStatus.OK).json(response);
