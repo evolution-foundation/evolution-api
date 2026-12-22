@@ -1,6 +1,7 @@
 import {
   AcceptGroupInvite,
   CreateGroupDto,
+  FetchGroupsByParticipant,
   GetParticipant,
   GroupDescriptionDto,
   GroupInvite,
@@ -43,6 +44,10 @@ export class GroupController {
 
   public async fetchAllGroups(instance: InstanceDto, getPaticipants: GetParticipant) {
     return await this.waMonitor.waInstances[instance.instanceName].fetchAllGroups(getPaticipants);
+  }
+
+  public async fetchGroupsByParticipant(instance: InstanceDto, query: FetchGroupsByParticipant) {
+    return await this.waMonitor.waInstances[instance.instanceName].fetchGroupsByParticipant(query);
   }
 
   public async inviteCode(instance: InstanceDto, groupJid: GroupJid) {

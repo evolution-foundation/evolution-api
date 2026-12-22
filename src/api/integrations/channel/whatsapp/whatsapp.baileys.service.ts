@@ -1,4 +1,9 @@
 import { getCollectionsDto } from '@api/dto/business.dto';
+import {
+  filterGroupsByParticipant,
+  GroupSummary,
+  parseParticipantQuery,
+} from './helpers/groupParticipantMatcher.helper';
 import { OfferCallDto } from '@api/dto/call.dto';
 import {
   ArchiveChatDto,
@@ -20,6 +25,7 @@ import {
 import {
   AcceptGroupInvite,
   CreateGroupDto,
+  FetchGroupsByParticipant,
   GetParticipant,
   GroupDescriptionDto,
   GroupInvite,
@@ -5706,6 +5712,22 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     return groups;
+  }
+
+  public async fetchGroupsByParticipant(query: FetchGroupsByParticipant): Promise<GroupSummary[]> {
+    const target = parseParticipantQuery(query.participant);
+    if (!target) {
+      throw new BadRequestException(
+        'Invalid participant parameter: expected a phone number or LID (e.g. "5511999990001" or "123456789012345@lid")',
+      );
+    }
+
+    const client = this?.client;
+    const allGroups = await client?.groupFetchAllParticipating();
+    const groups = allGroups ? Object.values(allGroups) : [];
+    const lidMapping = client?.signalRepository?.lidMapping;
+
+    return await filterGroupsByParticipant(groups, target, lidMapping);
   }
 
   public async inviteCode(id: GroupJid) {
