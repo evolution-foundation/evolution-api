@@ -1,3 +1,4 @@
+import { processGroupHistoryBundle, proto } from 'baileys';
 import { EventEmitter } from 'events';
 import http from 'http';
 import { inspect } from 'util';
@@ -771,6 +772,94 @@ describe('BaileysStartupService contract', () => {
       await settle();
 
       expect(emitted('chats.set')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, unreadMessages: 3 })]);
+    });
+
+    describe('group history bundles', () => {
+      const admin = ['5511', '900000004@s.whatsapp.net'].join('');
+      const me = '5511000000000:1@s.whatsapp.net';
+      const now = Math.floor(Date.now() / 1000);
+      const entry = (id: string, key: Partial<proto.IMessageKey>) =>
+        proto.WebMessageInfo.fromObject({
+          key: { id, remoteJid: group, ...key },
+          message: { conversation: id },
+          messageTimestamp: now - 60,
+        });
+      // What Baileys emits after it decrypts a bundle the admin shared.
+      const bundleSet = (...messages: proto.IWebMessageInfo[]) => ({
+        'messaging-history.set': {
+          chats: [],
+          contacts: [],
+          messages: processGroupHistoryBundle(
+            { key: { id: 'BUNDLE', remoteJid: group, fromMe: false, participant: admin } },
+            { messages } as any,
+            { meId: me, meLid: '1@lid' },
+          ),
+        },
+      });
+      const syncSet = (progress: number, id: string) => ({
+        'messaging-history.set': {
+          chats: [],
+          contacts: [],
+          messages: [entry(id, { fromMe: false, participant: jid })],
+          progress,
+          syncType: proto.HistorySync.HistorySyncType.RECENT,
+        },
+      });
+
+      it('lets Baileys import them and keeps the author of each message', async () => {
+        expect(socketRef.config.autoImportGroupHistory).toBe(true);
+
+        await socket.emitEvents(
+          bundleSet(
+            entry('FROM-ADMIN', { fromMe: true }),
+            entry('FROM-MEMBER', { fromMe: false, participant: jid }),
+            entry('FROM-ME', { fromMe: false, participant: '5511000000000@s.whatsapp.net' }),
+          ),
+        );
+        await settle();
+
+        expect(emitted('messages.set')).toHaveLength(1);
+        const keys = emitted('messages.set')[0].data.map(({ key }: any) => key);
+        expect(keys).toHaveLength(3);
+        expect(keys).toEqual(
+          expect.arrayContaining([
+            { id: 'FROM-ADMIN', remoteJid: group, fromMe: false, participant: admin },
+            { id: 'FROM-MEMBER', remoteJid: group, fromMe: false, participant: jid },
+            { id: 'FROM-ME', remoteJid: group, fromMe: true, participant: '5511000000000@s.whatsapp.net' },
+          ]),
+        );
+      });
+
+      it('skips messages already stored, even after the history sync cached the known IDs', async () => {
+        await socket.emitEvents(syncSet(100, 'SYNC-1'));
+        await settle();
+        emitMock.mockClear();
+        prismaRef.current.message.findMany.mockClear();
+        prismaRef.current.message.findMany.mockResolvedValue([{ key: { id: 'STORED' } }]);
+
+        await socket.emitEvents(
+          bundleSet(
+            entry('STORED', { fromMe: false, participant: jid }),
+            entry('NEW', { fromMe: false, participant: jid }),
+          ),
+        );
+        await settle();
+
+        expect(emitted('messages.set')[0].data.map(({ key }: any) => key.id)).toEqual(['NEW']);
+        expect(prismaRef.current.message.findMany).toHaveBeenCalledWith({
+          select: { key: true },
+          where: { instanceId: 'inst-id-1', OR: [{ key: { path: ['remoteJid'], equals: group } }] },
+        });
+      });
+
+      it('leaves the totals of a running history sync alone', async () => {
+        await socket.emitEvents(syncSet(50, 'SYNC-2'));
+        await socket.emitEvents(bundleSet(entry('BUNDLED-1', { fromMe: true }), entry('BUNDLED-2', { fromMe: true })));
+        await socket.emitEvents(syncSet(100, 'SYNC-3'));
+        await settle();
+
+        expect(emitted('messaging-history.set').map(({ data }) => data.messageCount)).toEqual([2]);
+      });
     });
 
     it('forwards archived, pinned and unread state in chats.update', async () => {
