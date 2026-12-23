@@ -944,6 +944,7 @@ export class BaileysStartupService extends ChannelStartupService {
         return isGroupJid || isBroadcast || isNewsletter;
       },
       syncFullHistory: this.localSettings.syncFullHistory,
+      autoImportGroupHistory: true,
       shouldSyncHistoryMessage: (msg: proto.Message.IHistorySyncNotification) => {
         return this.historySyncNotification(msg);
       },
@@ -1255,14 +1256,18 @@ export class BaileysStartupService extends ChannelStartupService {
     }) => {
       try {
         const normalizedProgress = progress ?? -1;
+        // Baileys emits imported group history bundles without a syncType; they are not part of the history sync.
+        const isGroupHistoryBundle = syncType == null;
 
-        if (normalizedProgress <= this.historySyncLastProgress) {
-          this.historySyncMessageCount = 0;
-          this.historySyncChatCount = 0;
-          this.historySyncContactCount = 0;
+        if (!isGroupHistoryBundle) {
+          if (normalizedProgress <= this.historySyncLastProgress) {
+            this.historySyncMessageCount = 0;
+            this.historySyncChatCount = 0;
+            this.historySyncContactCount = 0;
+          }
+
+          this.historySyncLastProgress = normalizedProgress;
         }
-
-        this.historySyncLastProgress = normalizedProgress;
 
         if (syncType === proto.HistorySync.HistorySyncType.ON_DEMAND) {
           console.log('received on-demand history sync, message count=', messages.length);
@@ -1370,12 +1375,20 @@ export class BaileysStartupService extends ChannelStartupService {
 
         const messagesRaw: any[] = [];
 
+        // The cached IDs miss messages stored after the sync, so a bundle is checked against its groups in the database.
+        const cachedMessageIds = isGroupHistoryBundle ? null : chatwootImport.getRepositoryMessagesCache(instance);
+        const bundleGroups = isGroupHistoryBundle ? [...new Set(messages.map((message) => message.key.remoteJid))] : [];
         const messagesRepository: Set<string> = new Set(
-          chatwootImport.getRepositoryMessagesCache(instance) ??
+          cachedMessageIds ??
             (
               await this.prismaRepository.message.findMany({
                 select: { key: true },
-                where: { instanceId: this.instanceId },
+                where: {
+                  instanceId: this.instanceId,
+                  ...(isGroupHistoryBundle && {
+                    OR: bundleGroups.map((jid) => ({ key: { path: jsonPath('remoteJid'), equals: jid } })),
+                  }),
+                },
               })
             ).map((message) => {
               const key = message.key as { id: string };
@@ -1384,7 +1397,7 @@ export class BaileysStartupService extends ChannelStartupService {
             }),
         );
 
-        if (chatwootImport.getRepositoryMessagesCache(instance) === null) {
+        if (!isGroupHistoryBundle && cachedMessageIds === null) {
           chatwootImport.setRepositoryMessagesCache(instance, messagesRepository);
         }
 
@@ -1419,7 +1432,9 @@ export class BaileysStartupService extends ChannelStartupService {
           messagesRaw.push(this.prepareMessage(m));
         }
 
-        this.historySyncMessageCount += messagesRaw.length;
+        if (!isGroupHistoryBundle) {
+          this.historySyncMessageCount += messagesRaw.length;
+        }
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
           await this.prismaRepository.message.createMany({ data: messagesRaw, skipDuplicates: true });
