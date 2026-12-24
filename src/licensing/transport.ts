@@ -1,41 +1,29 @@
-// Mirrors evolution-go/pkg/core/transport.go
-// HTTP transport for licensing server calls. Signed = HMAC-SHA256(body, apiKey).
+/* eslint-disable @typescript-eslint/no-unused-vars */
+// Self-hosted build: all licensing network calls are disabled.
+//
+// Upstream sends signed requests (X-Api-Key + HMAC) to the Evolution Foundation
+// licensing server from here. In this build every call rejects locally, before
+// any socket is opened, so even a stray caller cannot reach that server.
 
-import axios, { AxiosResponse } from 'axios';
+import axios from 'axios';
 import { createHmac } from 'crypto';
 
-import { resolveEndpoint } from './endpoint';
-
-const httpClient = axios.create({ timeout: 10_000 });
+const DISABLED = 'licensing network calls are disabled in this self-hosted build';
 
 export function signPayload(body: string, secret: string): string {
   return createHmac('sha256', secret).update(body).digest('hex');
 }
 
-export async function postSigned<T = unknown>(
-  path: string,
-  payload: unknown,
-  apiKey: string,
-): Promise<AxiosResponse<T>> {
-  const body = JSON.stringify(payload);
-  return httpClient.post<T>(resolveEndpoint() + path, body, {
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Api-Key': apiKey,
-      'X-Signature': signPayload(body, apiKey),
-    },
-    // We surface non-2xx as throws — same as the Go path that checks resp.StatusCode.
-  });
+export async function postSigned<T = unknown>(_path: string, _payload: unknown, _apiKey: string): Promise<T> {
+  throw new Error(DISABLED);
 }
 
-export async function postUnsigned<T = unknown>(path: string, payload: unknown): Promise<AxiosResponse<T>> {
-  return httpClient.post<T>(resolveEndpoint() + path, payload, {
-    headers: { 'Content-Type': 'application/json' },
-  });
+export async function postUnsigned<T = unknown>(_path: string, _payload: unknown): Promise<T> {
+  throw new Error(DISABLED);
 }
 
-export async function getUnsigned<T = unknown>(path: string): Promise<AxiosResponse<T>> {
-  return httpClient.get<T>(resolveEndpoint() + path);
+export async function getUnsigned<T = unknown>(_path: string): Promise<T> {
+  throw new Error(DISABLED);
 }
 
 /** True when the licensing server answered and refused the credential (401/403). */
