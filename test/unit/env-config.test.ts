@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { CacheConf, ConfigService, HttpServer } from '@config/env.config';
+import { CacheConf, ConfigService, HttpServer, Webhook } from '@config/env.config';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -48,5 +48,17 @@ describe('SERVER.KEEPALIVE_TIMEOUT', () => {
       vi.stubEnv('SERVER_KEEPALIVE_TIMEOUT', value);
       expect(keepAlive()).toBe(95000);
     }
+  });
+});
+
+describe('global webhook lifecycle events', () => {
+  it.each(['LOGOUT_INSTANCE', 'REMOVE_INSTANCE'] as const)('honors WEBHOOK_EVENTS_%s', (event) => {
+    const flag = 'WEBHOOK_EVENTS_' + event;
+
+    vi.stubEnv(flag, 'true');
+    expect(new ConfigService().get<Webhook>('WEBHOOK').EVENTS[event]).toBe(true);
+
+    vi.stubEnv(flag, 'false');
+    expect(new ConfigService().get<Webhook>('WEBHOOK').EVENTS[event]).toBe(false);
   });
 });
