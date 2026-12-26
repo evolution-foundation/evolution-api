@@ -94,7 +94,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
-import { publicHttpAgents, resolvePublicHost } from '@utils/outboundAddress';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -155,7 +155,6 @@ import { createCipheriv, createHash, createHmac, randomBytes } from 'crypto';
 import EventEmitter2 from 'eventemitter2';
 import ffmpeg from 'fluent-ffmpeg';
 import FormData from 'form-data';
-import { getLinkPreview } from 'link-preview-js';
 import Long from 'long';
 import mimeTypes from 'mime-types';
 import NodeCache from 'node-cache';
@@ -2629,47 +2628,6 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async generateLinkPreview(text: string) {
-    try {
-      const linkRegex = /https?:\/\/[^\s]+/;
-      const match = text.match(linkRegex);
-
-      if (!match) return undefined;
-
-      // Trim common trailing punctuation that may follow URLs in natural text
-      const url = match[0].replace(/[.,);\]]+$/u, '');
-      if (!url) return undefined;
-
-      const previewData = (await getLinkPreview(url, {
-        imagesPropertyType: 'og', // fetches only open-graph images
-        resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
-        headers: {
-          'user-agent': 'googlebot', // fetches with googlebot to prevent login pages
-        },
-      })) as any;
-
-      if (!previewData || !previewData.title) return undefined;
-
-      const image = previewData.images && previewData.images.length > 0 ? previewData.images[0] : undefined;
-
-      return {
-        externalAdReply: {
-          title: previewData.title,
-          body: previewData.description,
-          mediaType: 2, // 2 for video/image preview, though usually 1 is for thumbnail
-          thumbnailUrl: image,
-          sourceUrl: url,
-          mediaUrl: url,
-          renderLargerThumbnail: true,
-          // showAdAttribution: true // Removed to prevent "Sent via ad" label
-        },
-      };
-    } catch (error) {
-      this.logger.error(`Error generating link preview: ${error}`);
-      return undefined;
-    }
-  }
-
   private async sendMessage(
     sender: string,
     message: any,
@@ -2891,12 +2849,8 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
+      // Let Baileys generate native previews. Clients can reject ordinary links tagged as externalAdReply.
       const linkPreview = options?.linkPreview === false ? false : undefined;
-
-      let previewContext: any = undefined;
-      if (linkPreview !== false && (message as any)?.conversation) {
-        previewContext = await this.generateLinkPreview((message as any).conversation);
-      }
 
       let quoted: WAMessage;
 
@@ -2950,7 +2904,7 @@ export class BaileysStartupService extends ChannelStartupService {
           quoted,
           options?.messageId ?? null,
           group?.ephemeralDuration,
-          previewContext,
+          undefined,
           additionalNodes,
           // group?.participants,
         );
@@ -2965,7 +2919,6 @@ export class BaileysStartupService extends ChannelStartupService {
             unsigned: false,
           },
           disappearingMode: { initiator: 0 },
-          ...previewContext,
         };
         messageSent = await this.sendMessage(
           sender,
