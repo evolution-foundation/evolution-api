@@ -210,6 +210,8 @@ export type EventsWebhook = {
   APPLICATION_STARTUP: boolean;
   INSTANCE_CREATE: boolean;
   INSTANCE_DELETE: boolean;
+  LOGOUT_INSTANCE: boolean;
+  REMOVE_INSTANCE: boolean;
   QRCODE_UPDATED: boolean;
   MESSAGES_SET: boolean;
   MESSAGES_UPSERT: boolean;
@@ -823,6 +825,8 @@ export class ConfigService {
           APPLICATION_STARTUP: process.env?.WEBHOOK_EVENTS_APPLICATION_STARTUP === 'true',
           INSTANCE_CREATE: process.env?.WEBHOOK_EVENTS_INSTANCE_CREATE === 'true',
           INSTANCE_DELETE: process.env?.WEBHOOK_EVENTS_INSTANCE_DELETE === 'true',
+          LOGOUT_INSTANCE: process.env?.WEBHOOK_EVENTS_LOGOUT_INSTANCE === 'true',
+          REMOVE_INSTANCE: process.env?.WEBHOOK_EVENTS_REMOVE_INSTANCE === 'true',
           QRCODE_UPDATED: process.env?.WEBHOOK_EVENTS_QRCODE_UPDATED === 'true',
           MESSAGES_SET: process.env?.WEBHOOK_EVENTS_MESSAGES_SET === 'true',
           MESSAGES_UPSERT: process.env?.WEBHOOK_EVENTS_MESSAGES_UPSERT === 'true',
