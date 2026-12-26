@@ -156,11 +156,17 @@ export class SendListDto extends Metadata {
 
 export class ContactMessage {
   fullName: string;
+  firstName?: string;
+  lastName?: string;
+  middleName?: string;
+  prefix?: string;
+  suffix?: string;
   wuid: string;
   phoneNumber: string;
   organization?: string;
   email?: string;
   url?: string;
+  note?: string;
 }
 
 export class SendTemplateDto extends Metadata {

@@ -101,6 +101,7 @@ import { sendTelemetry } from '@utils/sendTelemetry';
 import useMultiFileAuthStatePrisma from '@utils/use-multi-file-auth-state-prisma';
 import { AuthStateProvider } from '@utils/use-multi-file-auth-state-provider-files';
 import { useMultiFileAuthStateRedisDb } from '@utils/use-multi-file-auth-state-redis-db';
+import { buildContactVCard, stripVCardLineBreaks } from '@utils/vcard';
 import axios from 'axios';
 import makeWASocket, {
   AnyMessageContent,
@@ -4241,37 +4242,19 @@ export class BaileysStartupService extends ChannelStartupService {
   public async contactMessage(data: SendContactDto) {
     const message: proto.IMessage = {};
 
-    const vcard = (contact: ContactMessage) => {
-      let result = 'BEGIN:VCARD\n' + 'VERSION:3.0\n' + `N:${contact.fullName}\n` + `FN:${contact.fullName}\n`;
-
-      if (contact.organization) {
-        result += `ORG:${contact.organization};\n`;
-      }
-
-      if (contact.email) {
-        result += `EMAIL:${contact.email}\n`;
-      }
-
-      if (contact.url) {
-        result += `URL:${contact.url}\n`;
-      }
-
-      if (!contact.wuid) {
-        contact.wuid = createJid(contact.phoneNumber);
-      }
-
-      result += `item1.TEL;waid=${contact.wuid}:${contact.phoneNumber}\n` + 'item1.X-ABLabel:Celular\n' + 'END:VCARD';
-
-      return result;
-    };
+    const vcard = (contact: ContactMessage) =>
+      buildContactVCard({ ...contact, wuid: contact.wuid || createJid(contact.phoneNumber) });
 
     if (data.contact.length === 1) {
-      message.contactMessage = { displayName: data.contact[0].fullName, vcard: vcard(data.contact[0]) };
+      message.contactMessage = {
+        displayName: stripVCardLineBreaks(data.contact[0].fullName),
+        vcard: vcard(data.contact[0]),
+      };
     } else {
       message.contactsArrayMessage = {
         displayName: `${data.contact.length} contacts`,
         contacts: data.contact.map((contact) => {
-          return { displayName: contact.fullName, vcard: vcard(contact) };
+          return { displayName: stripVCardLineBreaks(contact.fullName), vcard: vcard(contact) };
         }),
       };
     }
