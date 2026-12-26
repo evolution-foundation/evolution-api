@@ -1,22 +1,22 @@
 import { once } from 'node:events';
 import { type AddressInfo, createServer, type Socket } from 'node:net';
 
+import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
+import { configService } from '@config/env.config';
+import { generateWAMessageContent, getUrlInfo, prepareWAMessageMedia } from 'baileys';
+import { getLinkPreview } from 'link-preview-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const linkPreviewOptions = vi.hoisted(() => [] as any[]);
-
-vi.mock('link-preview-js', () => ({
-  getLinkPreview: async (_url: string, options: unknown) => {
-    linkPreviewOptions.push(options);
-    return undefined;
-  },
+vi.mock('link-preview-js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('link-preview-js')>()),
+  getLinkPreview: vi.fn(async () => ({
+    title: 'Example',
+    images: ['https://example.com/thumbnail.jpg'],
+    videos: [],
+  })),
 }));
 
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
-
-import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
-import { configService } from '@config/env.config';
-import { prepareWAMessageMedia } from 'baileys';
 
 let cleanups: Array<() => unknown> = [];
 
@@ -24,7 +24,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups = [];
-  linkPreviewOptions.length = 0;
+  vi.mocked(getLinkPreview).mockClear();
 });
 
 async function startListener() {
@@ -33,7 +33,9 @@ async function startListener() {
   const server = createServer((socket) => {
     connections += 1;
     sockets.add(socket);
-    socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/pdf\r\nContent-Length: 6\r\n\r\nsecret');
+    socket.end(
+      'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/pdf\r\nContent-Length: 6\r\n\r\nsecret',
+    );
   });
   server.listen(0, '127.0.0.1');
   cleanups.push(async () => {
@@ -151,13 +153,77 @@ describe('media downloaded before sending', () => {
 });
 
 describe('link preview', () => {
-  it('refuses hosts that point to the internal network', async () => {
+  const url = 'https://example.com/login#sample';
+  const text = `Sign in\n\n${url}`;
+
+  async function sendText(linkPreview?: boolean, fromIntegration = true) {
     const service = fakeService();
+    service.whatsappNumber = async () => [{ exists: true, jid: jid(1) }];
+    service.configService = { get: () => ({ ENABLED: false, SAVE_DATA: {} }) };
+    service.localWebhook = { enabled: false };
+    service.prepareMessage = (msg: unknown) => msg;
+    service.sendDataWebhook = vi.fn();
+    service.client.sendMessage = vi.fn(async () => ({ key: { fromMe: true } }));
 
-    await service.generateLinkPreview('see http://example.com/page');
+    await service.textMessage({ number: jid(1), text, linkPreview }, fromIntegration);
+    return service.client.sendMessage.mock.calls[0][1];
+  }
 
-    const { resolveDNSHost } = linkPreviewOptions[0];
-    await expect(resolveDNSHost('http://169.254.169.254/latest/meta-data/')).rejects.toMatchObject({ status: 400 });
-    await expect(resolveDNSHost('http://localhost/')).rejects.toMatchObject({ status: 400 });
+  it.each([
+    { linkPreview: undefined, fromIntegration: true },
+    { linkPreview: true, fromIntegration: false },
+  ])(
+    'uses native previews without ad metadata (linkPreview: $linkPreview)',
+    async ({ linkPreview, fromIntegration }) => {
+      const thumbnail = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+      const content = await sendText(linkPreview, fromIntegration);
+      const message = await generateWAMessageContent(content, {
+        upload: vi.fn(),
+        getUrlInfo: async (link) => ({
+          'matched-text': link,
+          'canonical-url': link,
+          title: 'Example',
+          jpegThumbnail: thumbnail,
+        }),
+      });
+
+      expect(message.extendedTextMessage).toMatchObject({
+        text,
+        matchedText: url,
+        title: 'Example',
+        jpegThumbnail: thumbnail,
+      });
+      expect(message.extendedTextMessage?.contextInfo?.externalAdReply).toBeFalsy();
+      expect(getLinkPreview).not.toHaveBeenCalled();
+    },
+  );
+
+  it('preserves the original text if the page has no preview metadata', async () => {
+    const content = await sendText();
+    const message = await generateWAMessageContent(content, { upload: vi.fn(), getUrlInfo: async () => undefined });
+
+    expect(message.extendedTextMessage?.text).toBe(text);
+    expect(message.extendedTextMessage?.contextInfo?.externalAdReply).toBeFalsy();
+  });
+
+  it('does not fetch a preview when explicitly disabled', async () => {
+    const content = await sendText(false);
+    const lookup = vi.fn();
+    const message = await generateWAMessageContent(content, { upload: vi.fn(), getUrlInfo: lookup });
+
+    expect(getLinkPreview).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+    expect(message.extendedTextMessage?.text).toBe(text);
+    expect(message.extendedTextMessage?.contextInfo?.externalAdReply).toBeFalsy();
+  });
+
+  it('refuses hosts that point to the internal network', async () => {
+    const listener = await startListener();
+    for (const host of ['127.0.0.1', 'localhost', '169.254.169.254']) {
+      await expect(getUrlInfo(`http://${host}:${listener.port}/`)).rejects.toMatchObject({
+        output: { statusCode: 403 },
+      });
+    }
+    expect(listener.connections()).toBe(0);
   });
 });
