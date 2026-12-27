@@ -422,8 +422,8 @@ export class BusinessStartupService extends ChannelStartupService {
       };
     } else {
       content.contactsArrayMessage = {
-        displayName: `${message.length} contacts`,
-        contacts: message.map((contact) => {
+        displayName: `${message.contacts.length} contacts`,
+        contacts: message.contacts.map((contact) => {
           return {
             displayName: stripVCardLineBreaks(contact.name.formatted_name),
             vcard: vcard(contact),
@@ -1720,11 +1720,31 @@ export class BusinessStartupService extends ChannelStartupService {
       data.number,
       {
         contacts: data.contact.map((contact) => {
+          // Meta requires formatted_name plus at least one structured name
+          // part. Forward every part the caller supplied; only when none was
+          // supplied fall back to the full name as first_name, otherwise a
+          // supplied lastName would be saved next to the whole full name.
+          // (The Cloud API contacts object has no note field, so `note`
+          // only travels in the vCard on the Baileys path.)
+          const hasStructuredName = [
+            contact.firstName,
+            contact.lastName,
+            contact.middleName,
+            contact.prefix,
+            contact.suffix,
+          ].some((part) => part !== undefined && part !== '');
           return {
             name: {
               formatted_name: contact.fullName,
-              first_name: contact.firstName || contact.fullName,
-              ...(contact.lastName ? { last_name: contact.lastName } : {}),
+              ...(hasStructuredName
+                ? {
+                    ...(contact.firstName ? { first_name: contact.firstName } : {}),
+                    ...(contact.lastName ? { last_name: contact.lastName } : {}),
+                    ...(contact.middleName ? { middle_name: contact.middleName } : {}),
+                    ...(contact.prefix ? { prefix: contact.prefix } : {}),
+                    ...(contact.suffix ? { suffix: contact.suffix } : {}),
+                  }
+                : { first_name: contact.fullName }),
             },
             phones: [{ phone: contact.phoneNumber }],
             urls: [{ url: contact.url }],

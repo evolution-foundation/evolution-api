@@ -17,8 +17,10 @@ describe('buildContactVCard', () => {
     expect(vcard).toContain('N:;Jane Doe;;;');
     expect(vcard).toContain('FN:Jane Doe');
     expect(vcard).toContain('item1.TEL;waid=15551234567:+1 555 123 4567');
-    expect(vcard.startsWith('BEGIN:VCARD\nVERSION:3.0\n')).toBe(true);
+    expect(vcard.startsWith('BEGIN:VCARD\r\nVERSION:3.0\r\n')).toBe(true);
     expect(vcard.endsWith('END:VCARD')).toBe(true);
+    // Content lines are CRLF-delimited (RFC 2426 §2.1); no bare LF.
+    expect(vcard.replace(/\r\n/g, '')).not.toContain('\n');
   });
 
   it('builds N from the structured name parts when they are sent', () => {
@@ -88,7 +90,7 @@ describe('buildContactVCard', () => {
       phoneNumber: '+1 555 123 4567\nNOTE:injected',
     });
 
-    const lines = vcard.split('\n');
+    const lines = vcard.split('\r\n');
     expect(lines).not.toContain('TEL:+999999999');
     expect(lines).not.toContain('EMAIL:attacker@example.com');
     expect(lines).not.toContain('NOTE:injected');

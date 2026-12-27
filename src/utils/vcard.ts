@@ -56,31 +56,33 @@ export function buildContactVCard(contact: VCardContact): string {
         .join(';')
     : `;${escapeVCardText(contact.fullName)};;;`;
 
-  let result =
-    'BEGIN:VCARD\n' + 'VERSION:3.0\n' + `N:${structuredName}\n` + `FN:${escapeVCardText(contact.fullName)}\n`;
+  const lines = ['BEGIN:VCARD', 'VERSION:3.0', `N:${structuredName}`, `FN:${escapeVCardText(contact.fullName)}`];
 
   if (contact.organization) {
-    result += `ORG:${escapeVCardText(contact.organization)};\n`;
+    lines.push(`ORG:${escapeVCardText(contact.organization)};`);
   }
 
   if (contact.email) {
-    result += `EMAIL:${escapeVCardText(contact.email)}\n`;
+    lines.push(`EMAIL:${escapeVCardText(contact.email)}`);
   }
 
   if (contact.url) {
     // URL is a URI value, not text: keep `;`/`,` intact, but a newline
     // would still inject arbitrary vCard lines.
-    result += `URL:${stripVCardLineBreaks(contact.url)}\n`;
+    lines.push(`URL:${stripVCardLineBreaks(contact.url)}`);
   }
 
   if (contact.note) {
-    result += `NOTE:${escapeVCardText(contact.note)}\n`;
+    lines.push(`NOTE:${escapeVCardText(contact.note)}`);
   }
 
-  result +=
-    `item1.TEL;waid=${stripVCardLineBreaks(contact.wuid)}:${stripVCardLineBreaks(contact.phoneNumber)}\n` +
-    'item1.X-ABLabel:Celular\n' +
-    'END:VCARD';
+  lines.push(
+    `item1.TEL;waid=${stripVCardLineBreaks(contact.wuid)}:${stripVCardLineBreaks(contact.phoneNumber)}`,
+    'item1.X-ABLabel:Celular',
+    'END:VCARD',
+  );
 
-  return result;
+  // vCard content lines are delimited by CRLF (RFC 2426 §2.1); strict
+  // parsers reject or misparse cards separated by bare LF.
+  return lines.join('\r\n');
 }
