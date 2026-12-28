@@ -206,6 +206,21 @@ describe('link preview', () => {
     expect(message.extendedTextMessage?.contextInfo?.externalAdReply).toBeFalsy();
   });
 
+  it('preserves the original text without a preview when the URL lookup rejects', async () => {
+    const content = await sendText();
+    const lookup = vi.fn().mockRejectedValue(new Error('HTTP 503 Service Unavailable'));
+    const message = await generateWAMessageContent(content, { upload: vi.fn(), getUrlInfo: lookup });
+
+    expect(lookup).toHaveBeenCalledWith(url);
+    const result = message.extendedTextMessage;
+    expect(result?.text).toBe(text);
+    expect(result?.matchedText).toBeFalsy();
+    expect(result?.title).toBeFalsy();
+    expect(result?.description).toBeFalsy();
+    expect(result?.jpegThumbnail).toBeFalsy();
+    expect(result?.contextInfo?.externalAdReply).toBeFalsy();
+  });
+
   it('does not fetch a preview when explicitly disabled', async () => {
     const content = await sendText(false);
     const lookup = vi.fn();
