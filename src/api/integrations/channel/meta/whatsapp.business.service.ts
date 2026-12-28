@@ -1169,6 +1169,16 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['buttons']) {
+          const { title, description, footer } = message;
+          // Keep long titles in the body instead of exceeding Meta's text header limit.
+          const useHeader = title && description && title.length <= 60;
+          const body = useHeader ? description : [title, description].filter(Boolean).join('\n') || 'Select';
+          const buttonText = {
+            ...(useHeader && { header: { type: 'text', text: title } }),
+            body: { text: body },
+            ...(footer && { footer: { text: footer } }),
+          };
+          const conversation = [useHeader && title, body, footer].filter(Boolean).join('\n');
           const ctaUrlButton = message['buttons'].find((button) => button.type === 'cta_url');
           if (ctaUrlButton) {
             // WhatsApp Cloud API CTA URL button: a single tappable link button in a
@@ -1180,9 +1190,7 @@ export class BusinessStartupService extends ChannelStartupService {
               type: 'interactive',
               interactive: {
                 type: 'cta_url',
-                body: {
-                  text: message['text'] || 'Select',
-                },
+                ...buttonText,
                 action: {
                   name: 'cta_url',
                   parameters: {
@@ -1196,7 +1204,7 @@ export class BusinessStartupService extends ChannelStartupService {
               content.context = { message_id: quoted.id };
             }
             message = {
-              conversation: `${message['text'] || 'Select'}\n▶️ ${ctaUrlButton.displayText ?? ctaUrlButton.url}: ${ctaUrlButton.url}\n`,
+              conversation: `${conversation}\n▶️ ${ctaUrlButton.displayText ?? ctaUrlButton.url}: ${ctaUrlButton.url}\n`,
             };
             return await this.post(content, 'messages');
           }
@@ -1207,9 +1215,7 @@ export class BusinessStartupService extends ChannelStartupService {
             type: 'interactive',
             interactive: {
               type: 'button',
-              body: {
-                text: message['text'] || 'Select',
-              },
+              ...buttonText,
               action: {
                 buttons: message['buttons'],
               },
@@ -1220,7 +1226,7 @@ export class BusinessStartupService extends ChannelStartupService {
           for (const item of message['buttons']) {
             formattedText += `▶️ ${item.reply?.title ?? item.displayText}\n`;
           }
-          message = { conversation: `${message['text'] || 'Select'}\n` + formattedText };
+          message = { conversation: `${conversation}\n` + formattedText };
           return await this.post(content, 'messages');
         }
         if (message['listMessage']) {
@@ -1571,8 +1577,6 @@ export class BusinessStartupService extends ChannelStartupService {
   }
 
   public async buttonMessage(data: SendButtonsDto) {
-    const embeddedMedia: any = {};
-
     const btnItems = {
       text: data.buttons.map((btn) => btn.displayText),
       ids: data.buttons.map((btn) => btn.id),
@@ -1593,7 +1597,9 @@ export class BusinessStartupService extends ChannelStartupService {
     return await this.sendMessageWithTyping(
       data.number,
       {
-        text: !embeddedMedia?.mediaKey ? data.title : undefined,
+        title: data.title,
+        description: data.description,
+        footer: data.footer,
         buttons: data.buttons.map((button) => {
           if (button.type === 'url' && button.url) {
             return {
@@ -1610,7 +1616,6 @@ export class BusinessStartupService extends ChannelStartupService {
             },
           };
         }),
-        [embeddedMedia?.mediaKey]: embeddedMedia?.message,
       },
       {
         delay: data?.delay,
