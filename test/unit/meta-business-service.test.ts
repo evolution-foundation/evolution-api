@@ -133,6 +133,43 @@ describe('BusinessStartupService.audioWhatsapp', () => {
   });
 });
 
+describe.each([
+  { type: 'reply', displayText: 'Yes', id: 'yes' },
+  { type: 'url', displayText: 'Visit', url: 'https://example.com' },
+])('BusinessStartupService.buttonMessage, $type text', (button) => {
+  it('sends the title, description and footer and keeps them in the conversation', async () => {
+    const service = fakeService();
+    const result = await service.buttonMessage({
+      number,
+      title: 'Order',
+      description: 'Ready for pickup',
+      footer: 'Our shop',
+      buttons: [button],
+    });
+
+    expect(service.post.mock.calls[0][0].interactive).toMatchObject({
+      header: { type: 'text', text: 'Order' },
+      body: { text: 'Ready for pickup' },
+      footer: { text: 'Our shop' },
+    });
+    expect(result.message.conversation).toContain('Order\nReady for pickup\nOur shop\n');
+  });
+
+  it.each([
+    ['Order', '', 'Order'],
+    ['', 'Ready', 'Ready'],
+    ['x'.repeat(61), 'Ready', 'x'.repeat(61) + '\nReady'],
+  ])('keeps the text in the body for title "%s" and description "%s"', async (title, description, text) => {
+    const service = fakeService();
+    await service.buttonMessage({ number, title, description, footer: '', buttons: [button] });
+
+    const { interactive } = service.post.mock.calls[0][0];
+    expect(interactive.body).toEqual({ text });
+    expect(interactive).not.toHaveProperty('header');
+    expect(interactive).not.toHaveProperty('footer');
+  });
+});
+
 describe('BusinessStartupService.buttonMessage, link buttons', () => {
   it('sends a url button as an interactive cta_url message', async () => {
     const service = fakeService();
