@@ -1169,16 +1169,13 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['buttons']) {
-          const { title, description, footer } = message;
-          // Keep long titles in the body instead of exceeding Meta's text header limit.
-          const useHeader = title && description && title.length <= 60;
-          const body = useHeader ? description : [title, description].filter(Boolean).join('\n') || 'Select';
+          const { header, body, footer } = message;
           const buttonText = {
-            ...(useHeader && { header: { type: 'text', text: title } }),
+            ...(header && { header: { type: 'text', text: header } }),
             body: { text: body },
             ...(footer && { footer: { text: footer } }),
           };
-          const conversation = [useHeader && title, body, footer].filter(Boolean).join('\n');
+          const conversation = [header, body, footer].filter(Boolean).join('\n');
           const ctaUrlButton = message['buttons'].find((button) => button.type === 'cta_url');
           if (ctaUrlButton) {
             // WhatsApp Cloud API CTA URL button: a single tappable link button in a
@@ -1594,12 +1591,22 @@ export class BusinessStartupService extends ChannelStartupService {
       throw new BadRequestException('A url button needs a displayText of up to 20 characters');
     }
 
+    const { title, description } = data;
+    // Long titles share the body with the description, including the separating newline.
+    const header = title && description && Array.from(title).length <= 60 ? title : undefined;
+    const body = header ? description : [title, description].filter(Boolean).join('\n') || 'Select';
+    if (description && Array.from(body).length > 1024) {
+      throw new BadRequestException('The button message body must not exceed 1024 characters');
+    }
+
     return await this.sendMessageWithTyping(
       data.number,
       {
-        title: data.title,
-        description: data.description,
-        footer: data.footer,
+        header,
+        body,
+        footer: Array.from(data.footer || '')
+          .slice(0, 60)
+          .join(''),
         buttons: data.buttons.map((button) => {
           if (button.type === 'url' && button.url) {
             return {
