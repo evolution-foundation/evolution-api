@@ -22,6 +22,7 @@ import { ROOT_DIR } from '@config/path.config';
 import { gateMiddleware, initializeRuntime, shutdown, startHeartbeat } from '@licensing/runtime';
 import { setDB } from '@licensing/store';
 import * as Sentry from '@sentry/node';
+import { captureRawBody } from '@utils/captureRawBody';
 import { isCorsOriginAllowed } from '@utils/corsOrigin';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
@@ -74,11 +75,7 @@ async function bootstrap() {
     urlencoded({ extended: true, limit: '136mb' }),
     json({
       limit: '136mb',
-      verify: (req: any, _res, buf) => {
-        // Captura o RAW body para validação de HMAC (webhook EvoHub X-Hub-Signature-256).
-        // express.json() re-serializa o body; o HMAC do hub assina os bytes crus.
-        req.rawBody = buf;
-      },
+      verify: captureRawBody,
     }),
     compression(),
   );
