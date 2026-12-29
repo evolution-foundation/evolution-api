@@ -49,6 +49,23 @@ describe('MySQL Message key indexes', () => {
     expect(service).toContain(`JSON_UNQUOTE(JSON_EXTRACT(\\\`key\\\`, '$.${field}')) = `);
   });
 
+  it('does not limit the size of the ids, which the sender of a message chooses', () => {
+    expect(sql.match(/ADD COLUMN `\w+` TEXT /g)).toHaveLength(2);
+  });
+
+  it('creates both indexes, and declares them in the schema so that migrate dev keeps them', () => {
+    const schema = readFileSync('prisma/mysql-schema.prisma', 'utf8');
+
+    expect(sql).toContain('ADD INDEX `Message_instanceId_keyId_idx` (`instanceId`, `keyIdIndexed`(191))');
+    expect(sql).toContain(
+      'ADD INDEX `Message_instanceId_remoteJid_idx` (`instanceId`, `keyRemoteJidIndexed`(191), `messageTimestamp`)',
+    );
+    expect(schema).toContain('@@index([instanceId, keyIdIndexed(length: 191)], map: "Message_instanceId_keyId_idx")');
+    expect(schema).toContain(
+      '@@index([instanceId, keyRemoteJidIndexed(length: 191), messageTimestamp], map: "Message_instanceId_remoteJid_idx")',
+    );
+  });
+
   it('declares the generated columns in the schema, out of the client, so that migrate dev keeps them', () => {
     const schema = readFileSync('prisma/mysql-schema.prisma', 'utf8');
     for (const column of ['keyIdIndexed', 'keyRemoteJidIndexed']) {

@@ -8,17 +8,19 @@
 --   * the collation of JSON strings, utf8mb4_bin: with the collation of the table the lookup by id would become
 --     case-insensitive.
 --
--- The columns are VIRTUAL: only the indexes take disk space. Columns and indexes are added in separate statements so
--- that MySQL does not block writes to `Message` while the indexes build.
+-- The columns are TEXT because the sender chooses the message id: a VARCHAR would refuse the whole message when the id
+-- does not fit. The indexes take the first 191 characters, which also fits the 767 bytes per column of older row formats.
+--
+-- The columns are VIRTUAL: only the indexes take disk space. There is one statement for the columns and one for the
+-- indexes, so that MySQL does not block writes to `Message` while the indexes build. Each statement is applied as a whole
+-- or not at all. If the second one fails, drop the two columns before running the migration again.
 
 -- AlterTable
-ALTER TABLE `Message` ADD COLUMN `keyIdIndexed` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(`key`, _utf8mb4'$.id'))) VIRTUAL;
-
--- AlterTable
-ALTER TABLE `Message` ADD COLUMN `keyRemoteJidIndexed` VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(`key`, _utf8mb4'$.remoteJid'))) VIRTUAL;
-
--- CreateIndex
-CREATE INDEX `Message_instanceId_keyId_idx` ON `Message`(`instanceId`, `keyIdIndexed`);
+ALTER TABLE `Message`
+  ADD COLUMN `keyIdIndexed` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(`key`, _utf8mb4'$.id'))) VIRTUAL,
+  ADD COLUMN `keyRemoteJidIndexed` TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS AS (JSON_UNQUOTE(JSON_EXTRACT(`key`, _utf8mb4'$.remoteJid'))) VIRTUAL;
 
 -- CreateIndex
-CREATE INDEX `Message_instanceId_remoteJid_idx` ON `Message`(`instanceId`, `keyRemoteJidIndexed`, `messageTimestamp`);
+ALTER TABLE `Message`
+  ADD INDEX `Message_instanceId_keyId_idx` (`instanceId`, `keyIdIndexed`(191)),
+  ADD INDEX `Message_instanceId_remoteJid_idx` (`instanceId`, `keyRemoteJidIndexed`(191), `messageTimestamp`);
