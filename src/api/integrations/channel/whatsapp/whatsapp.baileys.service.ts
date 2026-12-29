@@ -189,6 +189,23 @@ export type ChatRaw = {
   unreadMessages?: number;
 };
 
+type MediaMessagePayload = { message: Record<string, unknown> } & Record<string, unknown>;
+
+const S3_MEDIA_TIMEOUT_MS = 60_000;
+
+const toS3KeySegment = (value: string | null | undefined) =>
+  String(value ?? '')
+    .replace(/[/\\]/g, '_')
+    .replace(/^\.+$/, '_');
+
+const withTimeout = <T>(task: Promise<T>, ms: number, label: string): Promise<T> => {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
+};
+
 const groupMetadataCache = new CacheService(new CacheEngine(configService, 'groups').getEngine());
 
 // Adicione a função getVideoDuration no início do arquivo
@@ -4828,48 +4845,82 @@ export class BaileysStartupService extends ChannelStartupService {
     return map[mediaType] || null;
   }
 
-  private async uploadReceivedMediaToS3(message: any, messageRaw: any, storedMessageId?: string) {
+  private async uploadReceivedMediaToS3(
+    message: WAMessage,
+    messageRaw: MediaMessagePayload,
+    storedMessageId?: string,
+  ): Promise<void> {
     try {
-      if (message.message?.videoMessage && !this.configService.get<S3>('S3').SAVE_VIDEO) {
-        this.logger.warn('Video upload is disabled. Skipping video upload.');
-        return;
-      }
+      const mediaUrl = await withTimeout(
+        this.storeMediaInS3(message, { ...messageRaw, message: { ...messageRaw.message } }, storedMessageId),
+        S3_MEDIA_TIMEOUT_MS,
+        'S3 media upload',
+      );
 
-      if (!this.hasValidMediaContent(message)) {
-        this.logger.warn('Message detected as media but contains no valid media content');
-        return;
-      }
-
-      const media = await this.getBase64FromMediaMessage({ message }, true);
-
-      if (!media) {
-        this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
-        return;
-      }
-
-      const { buffer, mediaType, fileName, size } = media;
-      const mimetype = mimeTypes.lookup(fileName).toString();
-      const fullName = join(`${this.instance.id}`, message.key.remoteJid, mediaType, `${Date.now()}_${fileName}`);
-
-      await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
-
-      messageRaw.message.mediaUrl = await s3Service.getObjectUrl(fullName);
-
-      if (storedMessageId) {
-        await this.prismaRepository.media.create({
-          data: {
-            messageId: storedMessageId,
-            instanceId: this.instanceId,
-            type: mediaType,
-            fileName: fullName,
-            mimetype,
-          },
-        });
-        await this.prismaRepository.message.update({ where: { id: storedMessageId }, data: messageRaw });
+      if (mediaUrl) {
+        messageRaw.message.mediaUrl = mediaUrl;
       }
     } catch (error) {
       this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
     }
+  }
+
+  private async storeMediaInS3(
+    message: WAMessage,
+    snapshot: MediaMessagePayload,
+    storedMessageId?: string,
+  ): Promise<string | undefined> {
+    if (message.message?.videoMessage && !this.configService.get<S3>('S3').SAVE_VIDEO) {
+      this.logger.warn('Video upload is disabled. Skipping video upload.');
+      return;
+    }
+
+    if (!this.hasValidMediaContent(message)) {
+      this.logger.warn('Message detected as media but contains no valid media content');
+      return;
+    }
+
+    const media = await this.getBase64FromMediaMessage({ message } as getBase64FromMediaMessageDto, true);
+
+    if (!media) {
+      this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
+      return;
+    }
+
+    const { buffer, mediaType, fileName, size } = media;
+    const mimetype = mimeTypes.lookup(fileName).toString();
+    const fullName = join(
+      ...[this.instance.id, message.key.remoteJid, message.key.id, mediaType, fileName].map(toS3KeySegment),
+    );
+
+    const uploaded = await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
+
+    if (uploaded instanceof Error) {
+      throw uploaded;
+    }
+
+    if (storedMessageId) {
+      await this.prismaRepository.media.create({
+        data: {
+          messageId: storedMessageId,
+          instanceId: this.instanceId,
+          type: mediaType,
+          fileName: fullName,
+          mimetype,
+        },
+      });
+    }
+
+    const mediaUrl = await s3Service.getObjectUrl(fullName);
+
+    if (storedMessageId) {
+      await this.prismaRepository.message.update({
+        where: { id: storedMessageId },
+        data: { ...snapshot, message: { ...snapshot.message, mediaUrl } } as Prisma.MessageUncheckedUpdateInput,
+      });
+    }
+
+    return mediaUrl;
   }
 
   public async getBase64FromMediaMessage(data: getBase64FromMediaMessageDto, getBuffer = false) {
