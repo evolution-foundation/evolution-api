@@ -2701,6 +2701,13 @@ export class BaileysStartupService extends ChannelStartupService {
     if (messageId) option.messageId = messageId;
 
     if (message['viewOnceMessage'] || message['interactiveMessage'] || message['listMessage']) {
+      // Relayed as is, so the mentions that Baileys' sendMessage would add have to be set here.
+      const content = message['interactiveMessage'] ?? message['listMessage'];
+      const mentionedJid = (mentions ?? []).filter(Boolean);
+      if (content && (mentionedJid.length || mentionAll)) {
+        content.contextInfo = { ...content.contextInfo, mentionedJid, ...(mentionAll ? { nonJidMentions: 1 } : {}) };
+      }
+
       const m = generateWAMessageFromContent(sender, message, {
         timestamp: new Date(),
         userJid: this.instance.wuid,

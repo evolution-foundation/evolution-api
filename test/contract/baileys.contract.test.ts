@@ -942,6 +942,45 @@ describe('BaileysStartupService contract', () => {
       );
     });
 
+    it.each([
+      [
+        'buttons',
+        'interactiveMessage',
+        (mention: object) =>
+          service.buttonMessage({
+            number: group,
+            title: 'Oi',
+            buttons: [{ type: 'reply', displayText: 'Sim', id: '1' }],
+            ...mention,
+          } as any),
+      ],
+      [
+        'a list',
+        'listMessage',
+        (mention: object) =>
+          service.listMessage({
+            number: group,
+            title: 'Oi',
+            buttonText: 'Ver',
+            footerText: '',
+            sections: [{ title: 'A', rows: [{ title: 'B', description: '', rowId: '1' }] }],
+            ...mention,
+          } as any),
+      ],
+    ])('carries the mentions of %s, which are relayed', async (_kind, type, send) => {
+      socket.relayMessage = vi.fn(async () => 'RELAYED');
+
+      await send({ mentionsEveryOne: true });
+      await send({ mentioned: ['5511900000001'] });
+      await send({});
+
+      const [everyone, some, none] = socket.relayMessage.mock.calls.map((call: any[]) => call[1][type].contextInfo);
+      expect(everyone).toEqual(expect.objectContaining({ mentionedJid: members, nonJidMentions: 1 }));
+      expect(some.mentionedJid).toEqual([members[0]]);
+      expect(some.nonJidMentions).toBeFalsy();
+      expect(none?.mentionedJid ?? []).toEqual([]);
+    });
+
     it('does not mark a message that mentions some members', async () => {
       await service.textMessage({ number: group, text: '@5511900000001 oi', mentioned: ['5511900000001'] });
 
