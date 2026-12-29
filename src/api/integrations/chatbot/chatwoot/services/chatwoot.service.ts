@@ -3033,7 +3033,17 @@ export class ChatwootService {
               )}`;
           }
 
-          await this.createBotQr(instance, msgQrCode, 'incoming', fileStream, `${instance.instanceName}.png`);
+          const posted = await this.createBotQr(
+            instance,
+            msgQrCode,
+            'incoming',
+            fileStream,
+            `${instance.instanceName}.png`,
+          );
+
+          if (!posted) {
+            await this.notifyQrError(instance);
+          }
         }
       }
     } catch (error) {
@@ -3046,6 +3056,10 @@ export class ChatwootService {
   }
 
   private async notifyQrError(instance: InstanceDto) {
+    if (!this.configService.get<Chatwoot>('CHATWOOT').BOT_CONTACT) {
+      return;
+    }
+
     try {
       await this.createBotMessage(instance, i18next.t('cw.inbox.qrError'), 'incoming');
     } catch (error) {
