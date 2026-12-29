@@ -789,17 +789,14 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  /**
-   * A later EDITED or ack write can overwrite the row mark, so the DELETED MessageUpdate is checked too.
-   * It is matched by instance and key id because older deletions may point at another instance's row.
-   */
+  /** A later EDITED or ack write can overwrite the row mark, so the DELETED MessageUpdate is checked too. */
   private async isMessageDeleted(stored: any): Promise<boolean> {
     if (stored.status === 'DELETED' || stored.key?.deleted === true) {
       return true;
     }
 
     const deletion = await this.prismaRepository.messageUpdate.findFirst({
-      where: { instanceId: this.instanceId, keyId: stored.key?.id, status: 'DELETED' },
+      where: { messageId: stored.id, instanceId: this.instanceId, status: 'DELETED' },
       select: { id: true },
     });
 

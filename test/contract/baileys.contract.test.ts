@@ -604,9 +604,9 @@ describe('BaileysStartupService contract', () => {
         message: { conversation: 'apagada' },
         status: 'SERVER_ACK',
       };
-      const tombstones = (instanceId: string) =>
+      const deletionOf = (messageId: string) =>
         vi.fn(async ({ where }: any) =>
-          where.instanceId === instanceId && where.keyId === sentRow.key.id && where.status === 'DELETED'
+          where.messageId === messageId && where.instanceId === 'inst-id-1' && where.status === 'DELETED'
             ? { id: 'update-1' }
             : null,
         );
@@ -628,14 +628,14 @@ describe('BaileysStartupService contract', () => {
 
       it('does not resend a deleted message whose row was overwritten by a later edit', async () => {
         vi.spyOn(service, 'getMessage').mockResolvedValue({ ...sentRow, status: 'EDITED' });
-        prismaRef.current.messageUpdate.findFirst = tombstones('inst-id-1');
+        prismaRef.current.messageUpdate.findFirst = deletionOf(sentRow.id);
 
         expect(await service.getMessageForBaileys({ ...sentRow.key })).toBe(undefined);
       });
 
-      it("ignores a deletion recorded by another instance's copy of the message", async () => {
+      it('ignores a deletion recorded for another stored message', async () => {
         vi.spyOn(service, 'getMessage').mockResolvedValue(sentRow);
-        prismaRef.current.messageUpdate.findFirst = tombstones('inst-id-2');
+        prismaRef.current.messageUpdate.findFirst = deletionOf('another-row');
 
         expect(await service.getMessageForBaileys({ ...sentRow.key })).toEqual(sentRow.message);
       });
