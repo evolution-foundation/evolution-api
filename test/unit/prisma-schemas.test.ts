@@ -31,3 +31,28 @@ describe('Instance indexes', () => {
     },
   );
 });
+
+describe('MySQL Message key indexes', () => {
+  const sql = readFileSync('prisma/mysql-migrations/20261229200000_add_message_key_indexes/migration.sql', 'utf8');
+  const service = readFileSync('src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts', 'utf8');
+
+  // MySQL only uses the index of a generated column when the query repeats its expression, with the same charset in
+  // the path literal and the collation of JSON strings. A mismatch gives no error, only a slow query.
+  it.each([
+    ['keyIdIndexed', 'id'],
+    ['keyRemoteJidIndexed', 'remoteJid'],
+  ])('generates %s with the expression the raw queries filter by', (column, field) => {
+    const definition = sql.split('\n').find((line) => line.includes(`ADD COLUMN \`${column}\``));
+
+    expect(definition).toContain(`(JSON_UNQUOTE(JSON_EXTRACT(\`key\`, _utf8mb4'$.${field}')))`);
+    expect(definition).toContain('COLLATE utf8mb4_bin');
+    expect(service).toContain(`JSON_UNQUOTE(JSON_EXTRACT(\\\`key\\\`, '$.${field}')) = `);
+  });
+
+  it('declares the generated columns in the schema, out of the client, so that migrate dev keeps them', () => {
+    const schema = readFileSync('prisma/mysql-schema.prisma', 'utf8');
+    for (const column of ['keyIdIndexed', 'keyRemoteJidIndexed']) {
+      expect(schema).toMatch(new RegExp(`${column}\\s+String\\?\\s+@ignore`));
+    }
+  });
+});
