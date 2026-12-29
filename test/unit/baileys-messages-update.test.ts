@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() }, waMonitor: {} }));
 
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
+import { Events } from '@api/types/wa.types';
 
 const remoteJid = ['5511', '900000001'].join('') + '@s.whatsapp.net';
 const DELIVERY_ACK = 3;
@@ -54,5 +55,9 @@ describe('BaileysStartupService messages.update', () => {
       data: expect.objectContaining({ keyId: 'CONTACT', remoteJid, status: 'DELIVERY_ACK' }),
     });
     expect(service.sendDataWebhook).toHaveBeenCalledTimes(1);
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.MESSAGES_UPDATE,
+      expect.objectContaining({ keyId: 'CONTACT', remoteJid }),
+    );
   });
 });
