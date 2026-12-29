@@ -2680,6 +2680,7 @@ export class BaileysStartupService extends ChannelStartupService {
     ephemeralExpiration?: number,
     contextInfo?: any,
     additionalNodes?: BinaryNode[],
+    mentionAll = false,
     // participants?: GroupParticipant[],
   ) {
     sender = sender.toLowerCase();
@@ -2747,6 +2748,7 @@ export class BaileysStartupService extends ChannelStartupService {
         {
           text: message['conversation'],
           mentions,
+          mentionAll,
           linkPreview: linkPreview,
           contextInfo: message['contextInfo'],
         } as unknown as AnyMessageContent,
@@ -2767,6 +2769,7 @@ export class BaileysStartupService extends ChannelStartupService {
         {
           forward: { key: { remoteJid: this.instance.wuid, fromMe: true }, message },
           mentions,
+          mentionAll,
           contextInfo: message['contextInfo'],
         },
         option as unknown as MiscMessageGenerationOptions,
@@ -2930,7 +2933,9 @@ export class BaileysStartupService extends ChannelStartupService {
           throw new NotFoundException('Group not found');
         }
 
-        if (resolveMentionsEveryOne(options)) {
+        // Members are still listed: `mentionAll` is what WhatsApp's own "@all" sends, without a list.
+        const mentionAll = resolveMentionsEveryOne(options);
+        if (mentionAll) {
           mentions = group.participants.map((participant) => participant.id);
         } else if (options?.mentioned?.length) {
           mentions = options.mentioned.map((mention) => {
@@ -2952,6 +2957,7 @@ export class BaileysStartupService extends ChannelStartupService {
           group?.ephemeralDuration,
           previewContext,
           additionalNodes,
+          mentionAll,
           // group?.participants,
         );
       } else {

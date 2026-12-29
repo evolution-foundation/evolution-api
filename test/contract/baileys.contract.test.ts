@@ -917,6 +917,40 @@ describe('BaileysStartupService contract', () => {
     expect(result).toEqual(expect.objectContaining({ key: expect.objectContaining({ id: 'SENT1' }) }));
   });
 
+  describe('group mentions', () => {
+    const group = ['120363', '000000001@g.us'].join('');
+    const members = ['5511900000001@s.whatsapp.net', '5511900000002@s.whatsapp.net'];
+    const document = { mediatype: 'document', media: Buffer.from('pdf').toString('base64'), fileName: 'a.pdf' };
+
+    beforeEach(() => {
+      socket.waUploadToServer = vi.fn(async () => ({ mediaUrl: 'https://mmg.whatsapp.net/x', directPath: '/x' }));
+      socket.groupMetadata.mockResolvedValue({
+        id: group,
+        subject: 'Grupo',
+        participants: members.map((id) => ({ id, admin: null })),
+      });
+    });
+
+    it.each([
+      ['a text', () => service.textMessage({ number: group, text: '@all oi', mentionsEveryOne: true })],
+      ['a document', () => service.mediaMessage({ number: group, ...document, mentionsEveryOne: true })],
+    ])('marks %s as mentioning everyone, besides listing the members', async (_kind, send) => {
+      await send();
+
+      expect(socket.sendMessage.mock.calls[0][1]).toEqual(
+        expect.objectContaining({ mentions: members, mentionAll: true }),
+      );
+    });
+
+    it('does not mark a message that mentions some members', async () => {
+      await service.textMessage({ number: group, text: '@5511900000001 oi', mentioned: ['5511900000001'] });
+
+      const content = socket.sendMessage.mock.calls[0][1];
+      expect(content.mentions).toEqual([members[0]]);
+      expect(content.mentionAll).toBeFalsy();
+    });
+  });
+
   describe('logs', () => {
     const secret = 'texto-secreto-123';
     const contact = ['5511', '900000077'].join('');
