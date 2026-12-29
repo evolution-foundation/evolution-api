@@ -9,6 +9,7 @@ vi.mock('@api/server.module', () => ({}));
 import { ChatwootService } from '@api/integrations/chatbot/chatwoot/services/chatwoot.service';
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
 import { ConfigService } from '@config/env.config';
+import i18next from '@utils/i18n';
 
 const instance = { instanceName: 'cw-test', instanceId: 'instance-id' };
 const lid = '123456789012345@lid';
@@ -358,6 +359,48 @@ describe('ChatwootService bot contact', () => {
     await service.receiveWebhook(instance, botMessage('Conexão definitiva amanhã'));
 
     expect(waInstance.connectToWhatsapp).not.toHaveBeenCalled();
+  });
+
+  it.each(['en', 'pt-BR', 'es'])('has the QR code failure warning translated to %s', (language) => {
+    expect(i18next.getResource(language, 'translation', 'cw.inbox.qrError')).toEqual(expect.any(String));
+  });
+
+  it('warns the bot conversation when the instance fails to connect on init', async () => {
+    const { service, waInstance } = botService();
+    waInstance.connectToWhatsapp.mockRejectedValue(new Error('connection failure'));
+
+    await service.receiveWebhook(instance, botMessage('/init'));
+
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('warns the bot conversation when the QR code event comes without the image', async () => {
+    const { service } = botService();
+    const createBotQr = vi.spyOn(service, 'createBotQr').mockResolvedValue({ id: 2 });
+
+    await service.eventWhatsapp('qrcode.updated', instance, { statusCode: 200 });
+
+    expect(createBotQr).not.toHaveBeenCalled();
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('warns the bot conversation when the QR code cannot be posted', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'createBotQr').mockRejectedValue(new Error('upload failure'));
+
+    await service.eventWhatsapp('qrcode.updated', instance, { qrcode: { base64: 'data:image/png;base64,AAAA' } });
+
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('does not throw when the QR code failure warning cannot be posted either', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'createBotQr').mockRejectedValue(new Error('upload failure'));
+    service.createBotMessage.mockRejectedValue(new Error('chatwoot down'));
+
+    await expect(
+      service.eventWhatsapp('qrcode.updated', instance, { qrcode: { base64: 'data:image/png;base64,AAAA' } }),
+    ).resolves.toBeUndefined();
   });
 
   it('reopens the latest resolved bot conversation of the inbox to post the QR code', async () => {

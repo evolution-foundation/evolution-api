@@ -1667,7 +1667,12 @@ export class ChatwootService {
 
           if (state !== 'open') {
             const number = command.split(':')[1];
-            await waInstance.connectToWhatsapp(number);
+            try {
+              await waInstance.connectToWhatsapp(number);
+            } catch (error) {
+              this.logger.error(error);
+              await this.notifyQrError(instance);
+            }
           } else {
             await this.createBotMessage(
               instance,
@@ -3003,7 +3008,14 @@ export class ChatwootService {
           const erroQRcode = `🚨 ${i18next.t('qrlimitreached')}`;
           return await this.createBotMessage(instance, erroQRcode, 'incoming');
         } else {
-          const fileData = Buffer.from(body?.qrcode.base64.replace('data:image/png;base64,', ''), 'base64');
+          const qrBase64 = body?.qrcode?.base64;
+
+          if (!qrBase64) {
+            this.logger.error(`QR code event without an image for instance ${instance.instanceName}`);
+            return await this.notifyQrError(instance);
+          }
+
+          const fileData = Buffer.from(qrBase64.replace('data:image/png;base64,', ''), 'base64');
 
           const fileStream = new Readable();
           fileStream._read = () => {};
@@ -3024,6 +3036,18 @@ export class ChatwootService {
           await this.createBotQr(instance, msgQrCode, 'incoming', fileStream, `${instance.instanceName}.png`);
         }
       }
+    } catch (error) {
+      this.logger.error(error);
+
+      if (event === 'qrcode.updated') {
+        await this.notifyQrError(instance);
+      }
+    }
+  }
+
+  private async notifyQrError(instance: InstanceDto) {
+    try {
+      await this.createBotMessage(instance, i18next.t('cw.inbox.qrError'), 'incoming');
     } catch (error) {
       this.logger.error(error);
     }
