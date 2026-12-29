@@ -1086,8 +1086,8 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       >[],
     ) => {
-      // Forward the state that changed (archived, pinned, unread count) along with the id, so webhook
-      // consumers learn when a chat is archived, pinned or read from the phone.
+      // Forward the state that changed (archived, pinned, unread count, mute) along with the id, so webhook
+      // consumers learn when a chat is archived, pinned, muted or read from the phone.
       const chatsRaw = chats.map((chat) => {
         return {
           remoteJid: chat.id,
@@ -1096,6 +1096,8 @@ export class BaileysStartupService extends ChannelStartupService {
           // Baileys sends the pin timestamp, or null when the chat is unpinned.
           ...('pinned' in chat ? { pinned: Number(chat.pinned ?? 0) } : {}),
           ...(typeof chat.unreadCount === 'number' ? { unreadCount: chat.unreadCount } : {}),
+          // Baileys sends the mute end timestamp (-1 when muted forever), or null when the chat is unmuted.
+          ...('muteEndTime' in chat ? { muteEndTime: Number(chat.muteEndTime ?? 0) } : {}),
         };
       });
 
