@@ -3483,9 +3483,14 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       if (mediaMessage?.fileName) {
-        mimetype = mimeTypes.lookup(mediaMessage.fileName).toString();
+        // lookup() returns false for an extension it does not know (.ofx, for instance).
+        mimetype = mimeTypes.lookup(mediaMessage.fileName) || mimetype;
         if (mimetype === 'application/mp4') {
           mimetype = 'video/mp4';
+        }
+        if (!mimetype) {
+          mimetype =
+            mediaMessage.mediatype === 'document' ? 'application/octet-stream' : prepareMedia[mediaType].mimetype;
         }
       }
 

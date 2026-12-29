@@ -112,6 +112,30 @@ describe('Baileys media downloads', () => {
   });
 });
 
+describe('document mimetype', () => {
+  const send = async (file: Record<string, string>) => {
+    const { message } = await fakeService().prepareMediaMessage({
+      mediatype: 'document',
+      media: Buffer.from('OFXHEADER:100').toString('base64'),
+      ...file,
+    });
+    return message.documentMessage.mimetype;
+  };
+
+  it('keeps the given mimetype when the extension is not in the mime database', async () => {
+    expect(await send({ fileName: 'statement.ofx', mimetype: 'application/x-ofx' })).toBe('application/x-ofx');
+  });
+
+  it('falls back to application/octet-stream when nothing tells the type', async () => {
+    expect(await send({ fileName: 'statement.ofx' })).toBe('application/octet-stream');
+  });
+
+  it('still takes the type of a known extension from the file name', async () => {
+    expect(await send({ fileName: 'report.pdf', mimetype: 'application/x-other' })).toBe('application/pdf');
+    expect(await send({ fileName: 'clip.mp4' })).toBe('video/mp4');
+  });
+});
+
 describe('media downloaded before sending', () => {
   it('sends the same status media to every batch of recipients', async () => {
     allowPrivateNetwork();
