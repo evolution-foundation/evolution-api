@@ -290,6 +290,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private isDeleting = false; // Flag to prevent reconnection during deletion
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
+  private contactPicturesQueue: Promise<void> = Promise.resolve();
   private restartPromise?: Promise<WASocket>;
   private labelAssociationSnapshotCollector?: {
     observedLabelState: boolean;
@@ -1157,51 +1158,9 @@ export class BaileysStartupService extends ChannelStartupService {
           );
         }
 
-        const updatedContacts = await Promise.all(
-          contacts.map(async (contact) => ({
-            remoteJid: contact.id,
-            pushName: contact?.name || contact?.verifiedName || contact.id.split('@')[0],
-            profilePicUrl: (await this.profilePicture(contact.id)).profilePictureUrl,
-            instanceId: this.instanceId,
-          })),
-        );
-
-        if (updatedContacts.length > 0) {
-          const usersContacts = updatedContacts.filter((c) => c.remoteJid.includes('@s.whatsapp'));
-          if (usersContacts) {
-            await saveOnWhatsappCache(usersContacts.map((c) => ({ remoteJid: c.remoteJid })));
-          }
-
-          this.sendDataWebhook(Events.CONTACTS_UPDATE, updatedContacts);
-          await Promise.all(
-            updatedContacts.map(async (contact) => {
-              if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS) {
-                await this.prismaRepository.contact.updateMany({
-                  where: { remoteJid: contact.remoteJid, instanceId: this.instanceId },
-                  data: { profilePicUrl: contact.profilePicUrl },
-                });
-              }
-
-              if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
-                const instance = { instanceName: this.instance.name, instanceId: this.instance.id };
-
-                const findParticipant = await this.chatwootService.findContact(
-                  instance,
-                  contact.remoteJid.split('@')[0],
-                );
-
-                if (!findParticipant) {
-                  return;
-                }
-
-                this.chatwootService.updateContact(instance, findParticipant.id, {
-                  name: contact.pushName,
-                  avatar_url: contact.profilePicUrl,
-                });
-              }
-            }),
-          );
-        }
+        // In the background: WhatsApp can take a minute to answer for one picture, and the history sync awaits
+        // this handler before the next events are processed.
+        this.contactPicturesQueue = this.contactPicturesQueue.then(() => this.updateContactPictures(contacts));
       } catch (error) {
         console.error(error);
         this.logger.error(`Error: ${error.message}`);
@@ -2521,6 +2480,56 @@ export class BaileysStartupService extends ChannelStartupService {
       (this.localSettings.syncFullHistory && msg?.syncType === 2) ||
       (!this.localSettings.syncFullHistory && msg?.syncType === 3)
     );
+  }
+
+  /** Never rejects, so that one failed batch does not stop the next ones in `contactPicturesQueue`. */
+  private async updateContactPictures(contacts: Contact[]) {
+    try {
+      const updatedContacts = await Promise.all(
+        contacts.map(async (contact) => ({
+          remoteJid: contact.id,
+          pushName: contact?.name || contact?.verifiedName || contact.id.split('@')[0],
+          profilePicUrl: (await this.profilePicture(contact.id)).profilePictureUrl,
+          instanceId: this.instanceId,
+        })),
+      );
+
+      if (updatedContacts.length > 0) {
+        const usersContacts = updatedContacts.filter((c) => c.remoteJid.includes('@s.whatsapp'));
+        if (usersContacts) {
+          await saveOnWhatsappCache(usersContacts.map((c) => ({ remoteJid: c.remoteJid })));
+        }
+
+        this.sendDataWebhook(Events.CONTACTS_UPDATE, updatedContacts);
+        await Promise.all(
+          updatedContacts.map(async (contact) => {
+            if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS) {
+              await this.prismaRepository.contact.updateMany({
+                where: { remoteJid: contact.remoteJid, instanceId: this.instanceId },
+                data: { profilePicUrl: contact.profilePicUrl },
+              });
+            }
+
+            if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+              const instance = { instanceName: this.instance.name, instanceId: this.instance.id };
+
+              const findParticipant = await this.chatwootService.findContact(instance, contact.remoteJid.split('@')[0]);
+
+              if (!findParticipant) {
+                return;
+              }
+
+              this.chatwootService.updateContact(instance, findParticipant.id, {
+                name: contact.pushName,
+                avatar_url: contact.profilePicUrl,
+              });
+            }
+          }),
+        );
+      }
+    } catch (error) {
+      this.logger.error(`Error: ${error.message}`);
+    }
   }
 
   public async profilePicture(number: string) {
