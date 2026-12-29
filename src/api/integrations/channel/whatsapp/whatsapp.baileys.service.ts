@@ -795,12 +795,17 @@ export class BaileysStartupService extends ChannelStartupService {
       return true;
     }
 
-    const deletion = await this.prismaRepository.messageUpdate.findFirst({
-      where: { messageId: stored.id, instanceId: this.instanceId, status: 'DELETED' },
-      select: { id: true },
-    });
+    try {
+      const deletion = await this.prismaRepository.messageUpdate.findFirst({
+        where: { messageId: stored.id, instanceId: this.instanceId, status: 'DELETED' },
+        select: { id: true },
+      });
 
-    return !!deletion;
+      return !!deletion;
+    } catch (error) {
+      this.logger.warn(`Failed to check whether message ${stored.id} was deleted: ${error?.message ?? error}`);
+      return true;
+    }
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {

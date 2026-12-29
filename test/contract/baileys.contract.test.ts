@@ -633,6 +633,16 @@ describe('BaileysStartupService contract', () => {
         expect(await service.getMessageForBaileys({ ...sentRow.key })).toBe(undefined);
       });
 
+      it('does not resend the message when the deletion cannot be checked', async () => {
+        vi.spyOn(service, 'getMessage').mockResolvedValue(sentRow);
+        vi.spyOn(service.logger, 'warn').mockImplementation(() => undefined);
+        prismaRef.current.messageUpdate.findFirst = vi.fn(async () => {
+          throw new Error('db down');
+        });
+
+        expect(await service.getMessageForBaileys({ ...sentRow.key })).toBe(undefined);
+      });
+
       it('ignores a deletion recorded for another stored message', async () => {
         vi.spyOn(service, 'getMessage').mockResolvedValue(sentRow);
         prismaRef.current.messageUpdate.findFirst = deletionOf('another-row');
