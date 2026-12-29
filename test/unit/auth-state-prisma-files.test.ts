@@ -50,4 +50,23 @@ describe('Prisma auth state with keys in local files', () => {
     const stored = await state.keys.get('message-secret', [secretId]);
     expect(Buffer.from(stored[secretId].secret)).toEqual(Buffer.alloc(32, 1));
   });
+
+  it('reads back the app-state sync key received from WhatsApp with its key bytes', async () => {
+    const { proto } = await import('baileys');
+    const { CacheService } = await import('@api/services/cache.service');
+    const { default: useMultiFileAuthStatePrisma } = await import('@utils/use-multi-file-auth-state-prisma');
+    const { state } = await useMultiFileAuthStatePrisma(`app-state-${Date.now()}`, new CacheService(undefined));
+
+    const wire = proto.Message.AppStateSyncKeyData.encode({
+      keyData: Buffer.alloc(32, 7),
+      fingerprint: { rawId: 123, currentIndex: 4, deviceIndexes: [0, 1, 2] },
+      timestamp: 1735480000000,
+    }).finish();
+    await state.keys.set({ 'app-state-sync-key': { AAAB: proto.Message.AppStateSyncKeyData.decode(wire) } });
+
+    const { AAAB: key } = await state.keys.get('app-state-sync-key', ['AAAB']);
+    expect(Buffer.isBuffer(key.keyData)).toBe(true);
+    expect(Buffer.from(key.keyData)).toEqual(Buffer.alloc(32, 7));
+    expect(Buffer.from(proto.Message.AppStateSyncKeyData.encode(key).finish())).toEqual(Buffer.from(wire));
+  });
 });
