@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+vi.stubEnv('CACHE_REDIS_ENABLED', 'false');
+
 vi.mock('@config/path.config', async (importOriginal) => {
   const fs = await import('node:fs');
   const os = await import('node:os');
