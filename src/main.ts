@@ -22,13 +22,13 @@ import { ROOT_DIR } from '@config/path.config';
 import { gateMiddleware, initializeRuntime, shutdown, startHeartbeat } from '@licensing/runtime';
 import { setDB } from '@licensing/store';
 import * as Sentry from '@sentry/node';
-import { captureRawBody } from '@utils/captureRawBody';
 import { isCorsOriginAllowed } from '@utils/corsOrigin';
+import { jsonBodyParser } from '@utils/jsonBodyParser';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
 import cors from 'cors';
-import express, { json, NextFunction, Request, Response, urlencoded } from 'express';
+import express, { NextFunction, Request, Response, urlencoded } from 'express';
 import { join } from 'path';
 
 async function initWA() {
@@ -73,10 +73,7 @@ async function bootstrap() {
       credentials: configService.get<Cors>('CORS').CREDENTIALS,
     }),
     urlencoded({ extended: true, limit: '136mb' }),
-    json({
-      limit: '136mb',
-      verify: captureRawBody,
-    }),
+    jsonBodyParser(),
     compression(),
   );
 

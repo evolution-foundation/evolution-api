@@ -1,18 +1,18 @@
 import { createHmac } from 'crypto';
-import express, { json } from 'express';
+import express from 'express';
 import { AddressInfo } from 'net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { captureRawBody, RawBodyRequest } from '@utils/captureRawBody';
+import { jsonBodyParser, RawBodyRequest } from '@utils/jsonBodyParser';
 
-describe('captureRawBody', () => {
+describe('jsonBodyParser', () => {
   const secret = 'test-secret';
   let server: ReturnType<express.Express['listen']>;
   let baseUrl: string;
 
   beforeAll(async () => {
     const app = express();
-    app.use(json({ verify: captureRawBody }));
+    app.use(jsonBodyParser());
     app.post('/webhook', (req, res) => {
       const rawBody = (req as unknown as RawBodyRequest).rawBody;
       res.json({
