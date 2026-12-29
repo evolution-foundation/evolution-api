@@ -73,7 +73,7 @@ class Key {
   fromMe: boolean;
   remoteJid: string;
   /** Sender of a group message. Without it WhatsApp cannot tell whose message the receipt is for. */
-  participant?: string;
+  participant?: string | null;
 }
 export class ReadMessageDto {
   readMessages: Key[];

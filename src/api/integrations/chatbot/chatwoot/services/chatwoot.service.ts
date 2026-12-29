@@ -1847,6 +1847,7 @@ export class ChatwootService {
                   id: key.id,
                   fromMe: key.fromMe,
                   remoteJid: key.remoteJid,
+                  participant: key.participant,
                 },
               ],
             });

@@ -747,6 +747,7 @@ describe('BaileysStartupService contract', () => {
 
       await service[method]({ [field]: [{ id: 'G-1', fromMe: false, remoteJid: group, participant: jid }] });
 
+      expect(socket[socketMethod]).toHaveBeenCalledTimes(1);
       expect(socket[socketMethod].mock.calls[0][0]).toEqual([
         { id: 'G-1', fromMe: false, remoteJid: group, participant: jid },
       ]);
@@ -757,7 +758,7 @@ describe('BaileysStartupService contract', () => {
         readMessages: [{ id: 'P-1', fromMe: false, remoteJid: jid, participant: jid }],
       });
 
-      expect(socket.readMessages).toHaveBeenCalledWith([{ id: 'P-1', fromMe: false, remoteJid: jid }]);
+      expect(socket.readMessages.mock.calls).toEqual([[[{ id: 'P-1', fromMe: false, remoteJid: jid }]]]);
     });
 
     it('stores the error status of an outgoing message and marks it failed in Chatwoot', async () => {
