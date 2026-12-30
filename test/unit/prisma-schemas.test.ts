@@ -31,3 +31,45 @@ describe('Instance indexes', () => {
     },
   );
 });
+
+describe('MySQL Message key indexes', () => {
+  const sql = readFileSync('prisma/mysql-migrations/20261229200000_add_message_key_indexes/migration.sql', 'utf8');
+  const service = readFileSync('src/api/integrations/channel/whatsapp/whatsapp.baileys.service.ts', 'utf8');
+
+  // MySQL only uses the index of a generated column when the query repeats its expression, with the same charset in
+  // the path literal and the collation of JSON strings. A mismatch gives no error, only a slow query.
+  it.each([
+    ['keyIdIndexed', 'id'],
+    ['keyRemoteJidIndexed', 'remoteJid'],
+  ])('generates %s with the expression the raw queries filter by', (column, field) => {
+    const definition = sql.split('\n').find((line) => line.includes(`ADD COLUMN \`${column}\``));
+
+    expect(definition).toContain(`(JSON_UNQUOTE(JSON_EXTRACT(\`key\`, _utf8mb4'$.${field}')))`);
+    expect(definition).toContain('COLLATE utf8mb4_bin');
+    expect(service).toContain(`JSON_UNQUOTE(JSON_EXTRACT(\\\`key\\\`, '$.${field}')) = `);
+  });
+
+  it('does not limit the size of the ids, which the sender of a message chooses', () => {
+    expect(sql.match(/ADD COLUMN `\w+` TEXT /g)).toHaveLength(2);
+  });
+
+  it('creates both indexes, and declares them in the schema so that migrate dev keeps them', () => {
+    const schema = readFileSync('prisma/mysql-schema.prisma', 'utf8');
+
+    expect(sql).toContain('ADD INDEX `Message_instanceId_keyId_idx` (`instanceId`, `keyIdIndexed`(191))');
+    expect(sql).toContain(
+      'ADD INDEX `Message_instanceId_remoteJid_idx` (`instanceId`, `keyRemoteJidIndexed`(191), `messageTimestamp`)',
+    );
+    expect(schema).toContain('@@index([instanceId, keyIdIndexed(length: 191)], map: "Message_instanceId_keyId_idx")');
+    expect(schema).toContain(
+      '@@index([instanceId, keyRemoteJidIndexed(length: 191), messageTimestamp], map: "Message_instanceId_remoteJid_idx")',
+    );
+  });
+
+  it('declares the generated columns in the schema, out of the client, so that migrate dev keeps them', () => {
+    const schema = readFileSync('prisma/mysql-schema.prisma', 'utf8');
+    for (const column of ['keyIdIndexed', 'keyRemoteJidIndexed']) {
+      expect(schema).toMatch(new RegExp(`${column}\\s+String\\?\\s+@ignore`));
+    }
+  });
+});
