@@ -694,6 +694,53 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('incoming message edit', () => {
+    const remoteJid = ['5511', '[EMAIL_REDACTED]'].join('');
+    const originalRow = {
+      id: 'row-edited',
+      key: { id: 'ORIG-1', remoteJid, fromMe: false },
+      message: { imageMessage: { mimetype: 'image/jpeg', caption: 'antes', mediaKey: 'a2V5' } },
+      status: 'DELIVERY_ACK',
+    };
+    const receiveEdit = async (editedMessage: unknown) => {
+      vi.spyOn(service, 'getMessage').mockResolvedValue(originalRow);
+      await socket.emitEvents({
+        'messages.upsert': {
+          type: 'notify',
+          messages: [
+            {
+              key: { id: 'EDIT-1', remoteJid, fromMe: false },
+              messageTimestamp: 1700000100,
+              message: { protocolMessage: { type: 14, key: originalRow.key, editedMessage } },
+            },
+          ],
+        },
+      });
+      await service.eventProcessingQueue;
+      return prismaRef.current.message.update.mock.calls.find(([args]: any) => args.where.id === originalRow.id)?.[0];
+    };
+
+    it.each([
+      ['no payload', null],
+      ['a payload with only metadata', { messageContextInfo: {} }],
+    ])('keeps the original content when the edit arrives with %s', async (_label, editedMessage) => {
+      const update = await receiveEdit(editedMessage);
+
+      expect(update.data).not.toHaveProperty('message');
+      expect(update.data).toEqual({ messageTimestamp: 1700000100, status: 'EDITED' });
+    });
+
+    it('stores the new content when the edit carries it', async () => {
+      const update = await receiveEdit({ conversation: 'depois' });
+
+      expect(update.data).toEqual({
+        message: { conversation: 'depois' },
+        messageTimestamp: 1700000100,
+        status: 'EDITED',
+      });
+    });
+  });
+
   it('emits an incoming text message with its conversation text and pushName', async () => {
     const key = { id: 'IN-1', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false };
     await socket.emitEvents({
@@ -751,6 +798,92 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  describe('logout', () => {
+    const open = async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+    };
+
+    // WhatsApp's answer to remove-companion-device, held until the test releases it.
+    const pendingRemoval = (target: any) => {
+      let confirm!: () => void;
+      target.query = vi.fn(
+        () => new Promise((resolve) => (confirm = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+      return () => confirm();
+    };
+
+    it('waits for WhatsApp to confirm the removal of the linked device before logging out and closing the socket', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(socket.query).toHaveBeenCalledWith(
+        {
+          tag: 'iq',
+          attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'md' },
+          content: [{ tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } }],
+        },
+        expect.any(Number),
+      );
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirm();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+    });
+
+    it('logs out the socket it started with, even if another one was created while waiting for WhatsApp', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+      const loggedOut = socket;
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(loggedOut.query).toHaveBeenCalled());
+      const next = fakeSocket();
+      socketRef.current = next;
+      await service.connectToWhatsapp();
+      confirm();
+      await loggingOut;
+
+      expect(loggedOut.logout).toHaveBeenCalledTimes(1);
+      expect(next.logout).not.toHaveBeenCalled();
+      expect(next.end).not.toHaveBeenCalled();
+    });
+
+    it('still logs out and clears the session when WhatsApp does not answer the removal', async () => {
+      await open();
+      socket.query = vi.fn(async () => {
+        throw new Error('Timed Out');
+      });
+
+      await service.logoutInstance();
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('close');
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+    });
+
+    it('does not ask WhatsApp to remove a device when the connection is not open', async () => {
+      socket.query = vi.fn();
+
+      await service.logoutInstance();
+
+      expect(socket.query).not.toHaveBeenCalled();
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('connection lifecycle and events', () => {
     const jid = ['5511', '900000003@s.whatsapp.net'].join('');
     const group = ['120363', '000000001@g.us'].join('');
@@ -787,6 +920,33 @@ describe('BaileysStartupService contract', () => {
         vi.useRealTimers();
       }
       expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits up to 8 s for WhatsApp to remove the linked device before logging out an open connection', async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+      let confirmRemoval!: () => void;
+      socket.query = vi.fn(
+        () => new Promise((resolve) => (confirmRemoval = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalledTimes(1));
+      await settle();
+
+      const [request, timeoutMs] = socket.query.mock.calls[0];
+      expect(timeoutMs).toBe(8_000);
+      expect(request.content).toEqual([
+        { tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } },
+      ]);
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirmRemoval();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
     });
 
     it('clears the stored credentials when WhatsApp rejects them (401) before any QR code', async () => {
@@ -1008,10 +1168,7 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
-  // Known bug: prepareMessage() flattens extendedTextMessage into `conversation` and deletes it,
-  // so the reply's contextInfo (quotedMessage) never reaches the payload. it.fails keeps the
-  // gap visible without failing CI; it must become a plain `it` when the payload is fixed.
-  it.fails('keeps the quoted message of a reply in the emitted payload', async () => {
+  it('keeps the quoted message of a reply in the emitted payload', async () => {
     const key = { id: 'IN-2', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false };
     await socket.emitEvents({
       'messages.upsert': {
@@ -1044,6 +1201,7 @@ describe('BaileysStartupService contract', () => {
           messageType: 'conversation',
           message: expect.objectContaining({ conversation: 'resposta' }),
           contextInfo: expect.objectContaining({
+            stanzaId: 'ORIG-1',
             quotedMessage: expect.objectContaining({ conversation: 'pergunta original' }),
           }),
         }),
