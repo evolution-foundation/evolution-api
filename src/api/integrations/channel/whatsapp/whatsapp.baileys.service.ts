@@ -2643,7 +2643,7 @@ export class BaileysStartupService extends ChannelStartupService {
       const page = (await getLinkPreview(url, {
         imagesPropertyType: 'og',
         resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
-        headers: { 'user-agent': 'googlebot' },
+        headers: { 'user-agent': this.configService.get<Baileys>('BAILEYS')?.LINK_PREVIEW_USER_AGENT || 'googlebot' },
       })) as { url?: string; title?: string; description?: string; images?: string[] };
 
       if (!page?.title) return false;
