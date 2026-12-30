@@ -1987,6 +1987,14 @@ export class BaileysStartupService extends ChannelStartupService {
       const readChatToUpdate: Record<string, true> = {}; // {remoteJid: true}
 
       for await (const { key, update } of args) {
+        // Receipts sent by another device of this same account carry no `recipient`, so Baileys emits
+        // them without remoteJid. They do not mean the contact got the message, and persisting them
+        // throws (remoteJid is required) and drops the remaining updates of the batch.
+        if (!key.remoteJid) {
+          this.logger.verbose('Skipping message update without remoteJid (receipt from own device)');
+          continue;
+        }
+
         const keyAny = key as any;
         if (keyAny.remoteJid) {
           keyAny.remoteJid = keyAny.remoteJid.replace(/:.*$/, '');
