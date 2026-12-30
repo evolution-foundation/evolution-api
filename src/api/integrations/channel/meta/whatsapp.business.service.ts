@@ -489,6 +489,7 @@ export class BusinessStartupService extends ChannelStartupService {
   protected async messageHandle(received: any, database: Database, settings: any) {
     try {
       let messageRaw: any;
+      let storedWithMedia = false;
       let pushName: any;
       const incomingContact = received?.contacts?.[0];
 
@@ -611,6 +612,7 @@ export class BusinessStartupService extends ChannelStartupService {
                 const createdMessage = await this.prismaRepository.message.create({
                   data: messageRaw,
                 });
+                storedWithMedia = true;
 
                 await this.prismaRepository.media.create({
                   data: {
@@ -805,9 +807,16 @@ export class BusinessStartupService extends ChannelStartupService {
           pushName: messageRaw.pushName,
         });
 
-        if (!this.isMediaMessage(message) && message.type !== 'sticker') {
+        // A media message was stored only by the S3 branch above, once its upload succeeded: without S3 no audio,
+        // image, video or document was, and no sticker ever was, so they were missing from the chat history while
+        // the text messages around them were there. Store every message the S3 branch did not, without the base64 a
+        // webhook may carry, which would bloat the table: Meta's media id is enough for getBase64FromMediaMessage().
+        if (!storedWithMedia) {
+          const content = { ...messageRaw.message };
+          delete content.base64;
+
           await this.prismaRepository.message.create({
-            data: messageRaw,
+            data: { ...messageRaw, message: content },
           });
         }
 
@@ -1806,7 +1815,8 @@ export class BusinessStartupService extends ChannelStartupService {
           height: mediaMessage?.fileLength,
           width: mediaMessage?.width,
         },
-        mimetype: mediaMessage?.mime_type,
+        // What Meta sends carries `mime_type`; what Evolution sent through the Cloud API carries `mimetype`.
+        mimetype: mediaMessage?.mime_type || mediaMessage?.mimetype,
         base64: msg.message.base64,
       };
     } catch (error) {

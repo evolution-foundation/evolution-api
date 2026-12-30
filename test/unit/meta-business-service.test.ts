@@ -133,6 +133,77 @@ describe('BusinessStartupService.audioWhatsapp', () => {
   });
 });
 
+describe('BusinessStartupService, media messages without S3', () => {
+  const incoming = (type: string, media: Record<string, unknown>) => ({
+    metadata: { display_phone_number: '15550000000', phone_number_id: '123456789012345' },
+    contacts: [{ profile: { name: 'Maria' }, wa_id: number }],
+    messages: [{ from: number, id: `wamid.${type}`, timestamp: '1700000000', type, [type]: media }],
+  });
+
+  const receive = async (received: any, webhookBase64 = false) => {
+    const service = fakeService();
+    service.prismaRepository.contact = {
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+      updateMany: vi.fn(),
+    };
+    service.localSettings = {};
+    service.localWebhook = { enabled: webhookBase64, webhookBase64 };
+    service.downloadMediaMessage = vi.fn(async () => Buffer.from('media-bytes'));
+
+    await service.messageHandle(received, { SAVE_DATA: { NEW_MESSAGE: true } }, {});
+
+    return service;
+  };
+
+  const stored = (service: any) => service.prismaRepository.message.create.mock.calls.map(([args]: any) => args.data);
+
+  it('stores an incoming image, with the media id Meta sent', async () => {
+    const service = await receive(incoming('image', { id: 'media-1', mime_type: 'image/jpeg' }));
+
+    expect(stored(service)).toEqual([
+      expect.objectContaining({
+        key: expect.objectContaining({ id: 'wamid.image' }),
+        message: expect.objectContaining({ imageMessage: { id: 'media-1', mime_type: 'image/jpeg' } }),
+      }),
+    ]);
+  });
+
+  it('keeps the base64 out of the stored row while the webhook still carries it', async () => {
+    const service = await receive(incoming('audio', { id: 'media-2', mime_type: 'audio/ogg', voice: true }), true);
+
+    expect(service.sendDataWebhook).toHaveBeenCalledWith(
+      Events.MESSAGES_UPSERT,
+      expect.objectContaining({ message: expect.objectContaining({ base64: expect.any(String) }) }),
+    );
+    expect(stored(service)).toHaveLength(1);
+    expect(stored(service)[0].message).not.toHaveProperty('base64');
+  });
+
+  it('stores an incoming sticker', async () => {
+    const service = await receive(incoming('sticker', { id: 'media-3', mime_type: 'image/webp' }));
+
+    expect(stored(service)).toEqual([
+      expect.objectContaining({ key: expect.objectContaining({ id: 'wamid.sticker' }), messageType: 'stickerMessage' }),
+    ]);
+  });
+});
+
+describe('BusinessStartupService.getBase64FromMediaMessage', () => {
+  it('reports the type of a media message Evolution sent, stored as mimetype', async () => {
+    const service = fakeService();
+
+    const media = await service.getBase64FromMediaMessage({
+      message: {
+        messageType: 'audioMessage',
+        message: { audioMessage: { mimetype: 'audio/ogg' }, base64: 'T2dnUw==' },
+      },
+    });
+
+    expect(media.mimetype).toBe('audio/ogg');
+  });
+});
+
 describe('BusinessStartupService.buttonMessage, link buttons', () => {
   it('sends a url button as an interactive cta_url message', async () => {
     const service = fakeService();
