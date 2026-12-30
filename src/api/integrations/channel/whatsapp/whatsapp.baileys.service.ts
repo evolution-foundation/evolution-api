@@ -94,7 +94,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
-import { publicHttpAgents } from '@utils/outboundAddress';
+import { publicHttpAgents, resolvePublicHost } from '@utils/outboundAddress';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -146,6 +146,7 @@ import makeWASocket, {
   WAMessageKey,
   WAPresence,
   WASocket,
+  WAUrlInfo,
 } from 'baileys';
 import { Label } from 'baileys/lib/Types/Label';
 import { LabelAssociation } from 'baileys/lib/Types/LabelAssociation';
@@ -155,6 +156,7 @@ import { createCipheriv, createHash, createHmac, randomBytes } from 'crypto';
 import EventEmitter2 from 'eventemitter2';
 import ffmpeg from 'fluent-ffmpeg';
 import FormData from 'form-data';
+import { getLinkPreview } from 'link-preview-js';
 import Long from 'long';
 import mimeTypes from 'mime-types';
 import NodeCache from 'node-cache';
@@ -2633,6 +2635,53 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
+  private async generateLinkPreview(text: string): Promise<WAUrlInfo | false> {
+    const url = text.match(/https?:\/\/[^\s]+/)?.[0].replace(/[.,);\]]+$/u, '');
+    if (!url) return false;
+
+    try {
+      const page = (await getLinkPreview(url, {
+        imagesPropertyType: 'og',
+        resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
+        headers: { 'user-agent': 'googlebot' },
+      })) as { url?: string; title?: string; description?: string; images?: string[] };
+
+      if (!page?.title) return false;
+
+      return {
+        'canonical-url': page.url || url,
+        'matched-text': url,
+        title: page.title,
+        description: page.description,
+        ...(await this.linkPreviewThumbnail(page.images?.[0])),
+      };
+    } catch (error) {
+      this.logger.error(`Error generating link preview: ${error}`);
+      return false;
+    }
+  }
+
+  private async linkPreviewThumbnail(
+    image?: string,
+  ): Promise<Pick<WAUrlInfo, 'jpegThumbnail' | 'highQualityThumbnail'>> {
+    if (!image) return {};
+
+    try {
+      const response = await axios.get(image, { responseType: 'arraybuffer', timeout: 3000, ...publicHttpAgents() });
+      const { imageMessage } = await prepareWAMessageMedia(
+        { image: Buffer.from(response.data) },
+        { upload: this.client.waUploadToServer, mediaTypeOverride: 'thumbnail-link' },
+      );
+      return {
+        jpegThumbnail: imageMessage?.jpegThumbnail ? Buffer.from(imageMessage.jpegThumbnail) : undefined,
+        highQualityThumbnail: imageMessage ?? undefined,
+      };
+    } catch (error) {
+      this.logger.warn(`Link preview sent without thumbnail: ${error}`);
+      return {};
+    }
+  }
+
   private async sendMessage(
     sender: string,
     message: any,
@@ -2854,8 +2903,10 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      // Let Baileys generate native previews. Clients can reject ordinary links tagged as externalAdReply.
-      const linkPreview = options?.linkPreview === false ? false : undefined;
+      const linkPreview =
+        options?.linkPreview !== false && (message as any)?.conversation
+          ? await this.generateLinkPreview((message as any).conversation)
+          : false;
 
       let quoted: WAMessage;
 
