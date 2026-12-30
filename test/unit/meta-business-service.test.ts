@@ -133,6 +133,75 @@ describe('BusinessStartupService.audioWhatsapp', () => {
   });
 });
 
+describe.each([
+  { type: 'reply', displayText: 'Yes', id: 'yes' },
+  { type: 'url', displayText: 'Visit', url: 'https://example.com' },
+])('BusinessStartupService.buttonMessage, $type text', (button) => {
+  it('sends the title, description and footer and keeps them in the conversation', async () => {
+    const service = fakeService();
+    const result = await service.buttonMessage({
+      number,
+      title: 'Order',
+      description: 'Ready for pickup',
+      footer: 'Our shop',
+      buttons: [button],
+    });
+
+    expect(service.post.mock.calls[0][0].interactive).toMatchObject({
+      header: { type: 'text', text: 'Order' },
+      body: { text: 'Ready for pickup' },
+      footer: { text: 'Our shop' },
+    });
+    expect(result.message.conversation).toContain('Order\nReady for pickup\nOur shop\n');
+  });
+
+  it.each(['', '!'])('limits the sent and stored footer to 60 characters (suffix "%s")', async (suffix) => {
+    const service = fakeService();
+    const footer = 'x'.repeat(59) + '🌱';
+    const result = await service.buttonMessage({ number, title: 'Order', footer: footer + suffix, buttons: [button] });
+
+    expect(service.post.mock.calls[0][0].interactive.footer.text).toBe(footer);
+    expect(result.message.conversation).toContain(`Order\n${footer}\n`);
+  });
+
+  it.each([
+    ['Order', 'x'.repeat(1024)],
+    ['t'.repeat(61), 'x'.repeat(962)],
+  ])('accepts a 1024-character body with title "%s"', async (title, description) => {
+    const service = fakeService();
+    await service.buttonMessage({ number, title, description, buttons: [button] });
+
+    expect(service.post.mock.calls[0][0].interactive.body.text).toHaveLength(1024);
+  });
+
+  it.each([
+    ['Order', 'x'.repeat(1025)],
+    ['t'.repeat(61), 'x'.repeat(963)],
+  ])('rejects a 1025-character body with title "%s" before sending', async (title, description) => {
+    const service = fakeService();
+    await expect(service.buttonMessage({ number, title, description, buttons: [button] })).rejects.toMatchObject({
+      status: 400,
+      message: [expect.stringContaining('1024')],
+    });
+    expect(service.post).not.toHaveBeenCalled();
+    expect(service.prismaRepository.message.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Order', '', 'Order'],
+    ['', 'Ready', 'Ready'],
+    ['x'.repeat(61), 'Ready', 'x'.repeat(61) + '\nReady'],
+  ])('keeps the text in the body for title "%s" and description "%s"', async (title, description, text) => {
+    const service = fakeService();
+    await service.buttonMessage({ number, title, description, footer: '', buttons: [button] });
+
+    const { interactive } = service.post.mock.calls[0][0];
+    expect(interactive.body).toEqual({ text });
+    expect(interactive).not.toHaveProperty('header');
+    expect(interactive).not.toHaveProperty('footer');
+  });
+});
+
 describe('BusinessStartupService.buttonMessage, link buttons', () => {
   it('sends a url button as an interactive cta_url message', async () => {
     const service = fakeService();

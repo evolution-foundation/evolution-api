@@ -1169,6 +1169,13 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['buttons']) {
+          const { header, body, footer } = message;
+          const buttonText = {
+            ...(header && { header: { type: 'text', text: header } }),
+            body: { text: body },
+            ...(footer && { footer: { text: footer } }),
+          };
+          const conversation = [header, body, footer].filter(Boolean).join('\n');
           const ctaUrlButton = message['buttons'].find((button) => button.type === 'cta_url');
           if (ctaUrlButton) {
             // WhatsApp Cloud API CTA URL button: a single tappable link button in a
@@ -1180,9 +1187,7 @@ export class BusinessStartupService extends ChannelStartupService {
               type: 'interactive',
               interactive: {
                 type: 'cta_url',
-                body: {
-                  text: message['text'] || 'Select',
-                },
+                ...buttonText,
                 action: {
                   name: 'cta_url',
                   parameters: {
@@ -1196,7 +1201,7 @@ export class BusinessStartupService extends ChannelStartupService {
               content.context = { message_id: quoted.id };
             }
             message = {
-              conversation: `${message['text'] || 'Select'}\n▶️ ${ctaUrlButton.displayText ?? ctaUrlButton.url}: ${ctaUrlButton.url}\n`,
+              conversation: `${conversation}\n▶️ ${ctaUrlButton.displayText ?? ctaUrlButton.url}: ${ctaUrlButton.url}\n`,
             };
             return await this.post(content, 'messages');
           }
@@ -1207,9 +1212,7 @@ export class BusinessStartupService extends ChannelStartupService {
             type: 'interactive',
             interactive: {
               type: 'button',
-              body: {
-                text: message['text'] || 'Select',
-              },
+              ...buttonText,
               action: {
                 buttons: message['buttons'],
               },
@@ -1220,7 +1223,7 @@ export class BusinessStartupService extends ChannelStartupService {
           for (const item of message['buttons']) {
             formattedText += `▶️ ${item.reply?.title ?? item.displayText}\n`;
           }
-          message = { conversation: `${message['text'] || 'Select'}\n` + formattedText };
+          message = { conversation: `${conversation}\n` + formattedText };
           return await this.post(content, 'messages');
         }
         if (message['listMessage']) {
@@ -1571,8 +1574,6 @@ export class BusinessStartupService extends ChannelStartupService {
   }
 
   public async buttonMessage(data: SendButtonsDto) {
-    const embeddedMedia: any = {};
-
     const btnItems = {
       text: data.buttons.map((btn) => btn.displayText),
       ids: data.buttons.map((btn) => btn.id),
@@ -1590,10 +1591,22 @@ export class BusinessStartupService extends ChannelStartupService {
       throw new BadRequestException('A url button needs a displayText of up to 20 characters');
     }
 
+    const { title, description } = data;
+    // Long titles share the body with the description, including the separating newline.
+    const header = title && description && Array.from(title).length <= 60 ? title : undefined;
+    const body = header ? description : [title, description].filter(Boolean).join('\n') || 'Select';
+    if (description && Array.from(body).length > 1024) {
+      throw new BadRequestException('The button message body must not exceed 1024 characters');
+    }
+
     return await this.sendMessageWithTyping(
       data.number,
       {
-        text: !embeddedMedia?.mediaKey ? data.title : undefined,
+        header,
+        body,
+        footer: Array.from(data.footer || '')
+          .slice(0, 60)
+          .join(''),
         buttons: data.buttons.map((button) => {
           if (button.type === 'url' && button.url) {
             return {
@@ -1610,7 +1623,6 @@ export class BusinessStartupService extends ChannelStartupService {
             },
           };
         }),
-        [embeddedMedia?.mediaKey]: embeddedMedia?.message,
       },
       {
         delay: data?.delay,
