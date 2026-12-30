@@ -1,4 +1,6 @@
 import axios from 'axios';
+import { parse } from 'dotenv';
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const chatwootRequest = vi.hoisted(() => vi.fn());
@@ -62,6 +64,53 @@ function buildService() {
 beforeEach(() => {
   chatwootRequest.mockReset();
   chatwootRequest.mockResolvedValue({ payload: [] });
+});
+
+describe('ChatwootService import database', () => {
+  const example = parse(readFileSync('.env.example')).CHATWOOT_IMPORT_DATABASE_CONNECTION_URI;
+  const placeholder = 'postgresql://user:passwprd@host:5432/chatwoot?sslmode=disable';
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['the Docker default', example],
+    ['the previous Docker default', placeholder],
+    ['the Swarm example', 'postgresql://postgres:PASSWORD@postgres:5432/chatwoot?sslmode=disable'],
+    ['the older example', 'postgres://user:password@hostname:port/dbname'],
+    ['an empty setting', ''],
+  ])('skips Chatwoot database writes with %s', async (_, uri) => {
+    const { service } = buildService();
+    service.configService.get('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI = uri;
+    service.addLabelToContact.mockRestore();
+    service.pgClient = { query: vi.fn().mockResolvedValue({ rows: [], rowCount: 1 }) };
+    service.prismaRepository.$executeRaw = vi.fn().mockResolvedValue(1);
+    const update = vi.spyOn(chatwootImport, 'updateMessageSourceID').mockResolvedValue(undefined);
+
+    await service.updateChatwootMessageId({ key: { id: 'OUT-1' } }, { messageId: 55 }, instance);
+    await service.addLabelToContact('inbox', 9);
+    await service.markMessageAsFailed({ chatwootMessageId: 55 }, { status: 'ERROR' });
+
+    expect(service.prismaRepository.$executeRaw).toHaveBeenCalledOnce();
+    expect(update).not.toHaveBeenCalled();
+    expect(service.pgClient.query).not.toHaveBeenCalled();
+    expect(service.isImportHistoryAvailable()).toBeFalsy();
+  });
+
+  it('skips the contact import query when the placeholder prevents queuing contacts', async () => {
+    const { service } = buildService();
+    service.configService.get('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI = placeholder;
+    const query = vi.spyOn(service.pgClient, 'query').mockRejectedValue(new Error('unexpected query'));
+
+    service.addHistoryContacts(instance, [{ remoteJid: phoneJid }]);
+    expect(await chatwootImport.importHistoryContacts(instance, provider as any)).toBe(0);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('accepts a configured database', () => {
+    const { service } = buildService();
+    service.configService.get('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI = 'postgresql://db.local:5432/chatwoot';
+    expect(service.isImportHistoryAvailable()).toBe(true);
+  });
 });
 
 describe('ChatwootService.findContactByIdentifier', () => {
@@ -214,6 +263,7 @@ describe('ChatwootService.eventWhatsapp', () => {
 describe('ChatwootService.markMessageAsFailed', () => {
   function serviceWithDatabase(query = vi.fn(async () => ({ rowCount: 1 }))) {
     const { service } = buildService();
+    service.configService.get('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI = 'postgresql://db.local:5432/chatwoot';
     service.pgClient = { query };
     return { service, query };
   }
