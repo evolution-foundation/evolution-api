@@ -51,6 +51,7 @@ interface WhatsAppErrorStatus {
 
 export class ChatwootService {
   private readonly logger = new Logger('ChatwootService');
+  private static readonly qrErrorNotified = new WeakSet<object>();
 
   // Lock polling delay
   private readonly LOCK_POLLING_DELAY_MS = 300; // Delay between lock status checks
@@ -3059,7 +3060,7 @@ export class ChatwootService {
   }
 
   private async notifyQrError(instance: InstanceDto) {
-    const notified = this.waMonitor.waInstances[instance.instanceName]?.qrErrorNotified;
+    const notified = ChatwootService.qrErrorNotified.has(this.waMonitor.waInstances[instance.instanceName]);
 
     if (!this.configService.get<Chatwoot>('CHATWOOT').BOT_CONTACT || notified) {
       return;
@@ -3075,10 +3076,16 @@ export class ChatwootService {
   }
 
   private setQrErrorNotified(instance: InstanceDto, notified: boolean) {
-    const { waInstances } = this.waMonitor;
+    const waInstance = this.waMonitor.waInstances[instance.instanceName];
 
-    if (Object.prototype.hasOwnProperty.call(waInstances, instance.instanceName)) {
-      waInstances[instance.instanceName].qrErrorNotified = notified;
+    if (!waInstance) {
+      return;
+    }
+
+    if (notified) {
+      ChatwootService.qrErrorNotified.add(waInstance);
+    } else {
+      ChatwootService.qrErrorNotified.delete(waInstance);
     }
   }
 
