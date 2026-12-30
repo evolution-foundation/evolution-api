@@ -1575,10 +1575,13 @@ export class BaileysStartupService extends ChannelStartupService {
                 ? Math.floor(received?.messageTimestamp.toNumber())
                 : Math.floor(received?.messageTimestamp as number);
 
+              const editedContent = editedMessage.editedMessage as any;
+              const hasEditedContent = !!getContentType(editedContent);
+
               await this.prismaRepository.message.update({
                 where: { id: (oldMessage as any).id },
                 data: {
-                  message: editedMessage.editedMessage as any,
+                  ...(hasEditedContent ? { message: editedContent } : {}),
                   messageTimestamp: editedMessageTimestamp,
                   status: 'EDITED',
                 },
