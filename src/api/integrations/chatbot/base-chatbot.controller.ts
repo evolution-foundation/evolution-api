@@ -807,6 +807,9 @@ export abstract class BaseChatbotController<BotType = any, BotData extends BaseC
       // Find a bot for this message
       let findBot: any = await this.findBotTrigger(this.botRepository, content, instance, session);
 
+      // Typebot sessions can start through the API without an enabled trigger.
+      const disabledSessionBot = session && findBot?.enabled === false && this.integrationName !== 'Typebot';
+
       // If no bot is found, try to use fallback
       if (!findBot) {
         const fallback = await this.settingsRepository.findFirst({
@@ -890,6 +893,9 @@ export abstract class BaseChatbotController<BotType = any, BotData extends BaseC
 
         return;
       }
+
+      // An operator can still pause the session while the bot is disabled.
+      if (disabledSessionBot) return;
 
       // Skip if not listening to messages from me
       if (!listeningFromMe && key.fromMe) {
