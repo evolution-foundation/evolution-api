@@ -798,6 +798,92 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  describe('logout', () => {
+    const open = async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+    };
+
+    // WhatsApp's answer to remove-companion-device, held until the test releases it.
+    const pendingRemoval = (target: any) => {
+      let confirm!: () => void;
+      target.query = vi.fn(
+        () => new Promise((resolve) => (confirm = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+      return () => confirm();
+    };
+
+    it('waits for WhatsApp to confirm the removal of the linked device before logging out and closing the socket', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(socket.query).toHaveBeenCalledWith(
+        {
+          tag: 'iq',
+          attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'md' },
+          content: [{ tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } }],
+        },
+        expect.any(Number),
+      );
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirm();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+    });
+
+    it('logs out the socket it started with, even if another one was created while waiting for WhatsApp', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+      const loggedOut = socket;
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(loggedOut.query).toHaveBeenCalled());
+      const next = fakeSocket();
+      socketRef.current = next;
+      await service.connectToWhatsapp();
+      confirm();
+      await loggingOut;
+
+      expect(loggedOut.logout).toHaveBeenCalledTimes(1);
+      expect(next.logout).not.toHaveBeenCalled();
+      expect(next.end).not.toHaveBeenCalled();
+    });
+
+    it('still logs out and clears the session when WhatsApp does not answer the removal', async () => {
+      await open();
+      socket.query = vi.fn(async () => {
+        throw new Error('Timed Out');
+      });
+
+      await service.logoutInstance();
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('close');
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+    });
+
+    it('does not ask WhatsApp to remove a device when the connection is not open', async () => {
+      socket.query = vi.fn();
+
+      await service.logoutInstance();
+
+      expect(socket.query).not.toHaveBeenCalled();
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('connection lifecycle and events', () => {
     const jid = ['5511', '900000003@s.whatsapp.net'].join('');
     const group = ['120363', '000000001@g.us'].join('');
@@ -834,6 +920,33 @@ describe('BaileysStartupService contract', () => {
         vi.useRealTimers();
       }
       expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits up to 8 s for WhatsApp to remove the linked device before logging out an open connection', async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+      let confirmRemoval!: () => void;
+      socket.query = vi.fn(
+        () => new Promise((resolve) => (confirmRemoval = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalledTimes(1));
+      await settle();
+
+      const [request, timeoutMs] = socket.query.mock.calls[0];
+      expect(timeoutMs).toBe(8_000);
+      expect(request.content).toEqual([
+        { tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } },
+      ]);
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirmRemoval();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
     });
 
     it('clears the stored credentials when WhatsApp rejects them (401) before any QR code', async () => {
