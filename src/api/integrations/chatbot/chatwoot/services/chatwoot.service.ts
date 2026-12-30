@@ -134,7 +134,7 @@ export class ChatwootService {
       return;
     }
 
-    if (!this.pgClient?.query) {
+    if (!this.isImportHistoryAvailable() || !this.pgClient?.query) {
       this.logger.warn('Chatwoot database connection not available');
       return;
     }
@@ -457,9 +457,7 @@ export class ChatwootService {
 
   public async addLabelToContact(nameInbox: string, contactId: number) {
     try {
-      const uri = this.configService.get<Chatwoot>('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI;
-
-      if (!uri) return false;
+      if (!this.isImportHistoryAvailable()) return false;
 
       const sqlTags = `SELECT id, taggings_count FROM tags WHERE name = $1 LIMIT 1`;
       const tagData = (await this.pgClient.query(sqlTags, [nameInbox]))?.rows[0];
@@ -3131,7 +3129,12 @@ export class ChatwootService {
   public isImportHistoryAvailable() {
     const uri = this.configService.get<Chatwoot>('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI;
 
-    return uri && uri !== 'postgres://user:password@hostname:port/dbname';
+    // Existing deployments may still use a placeholder copied from an earlier .env.example.
+    return (
+      !!uri &&
+      uri !== 'postgres://user:password@hostname:port/dbname' &&
+      uri !== 'postgresql://user:passwprd@host:5432/chatwoot?sslmode=disable'
+    );
   }
 
   public addHistoryMessages(instance: InstanceDto, messagesRaw: MessageModel[]) {
