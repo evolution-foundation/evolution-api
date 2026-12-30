@@ -195,6 +195,8 @@ type MediaMessagePayload = { message: Record<string, unknown> } & Record<string,
 
 const S3_MEDIA_TIMEOUT_MS = 60_000;
 
+const LINK_PREVIEW_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
 const toS3KeySegment = (value: string | null | undefined) =>
   String(value ?? '')
     .replace(/[/\\]/g, '_')
@@ -2682,24 +2684,30 @@ export class BaileysStartupService extends ChannelStartupService {
     if (!image?.length) return {};
 
     try {
-      const picture =
-        typeof image === 'string'
-          ? Buffer.from(
-              (await axios.get(image, { responseType: 'arraybuffer', timeout: 3000, ...publicHttpAgents() })).data,
-            )
-          : image;
+      const picture = typeof image === 'string' ? await this.downloadLinkPreviewImage(image) : image;
+      if (picture.length > LINK_PREVIEW_IMAGE_MAX_BYTES) throw new Error('picture is larger than 5 MB');
+
       const { imageMessage } = await prepareWAMessageMedia(
         { image: picture },
         { upload: this.client.waUploadToServer, mediaTypeOverride: 'thumbnail-link' },
       );
-      return {
-        jpegThumbnail: imageMessage?.jpegThumbnail ? Buffer.from(imageMessage.jpegThumbnail) : undefined,
-        highQualityThumbnail: imageMessage ?? undefined,
-      };
+      if (!imageMessage?.jpegThumbnail) throw new Error('picture is not an image');
+
+      return { jpegThumbnail: Buffer.from(imageMessage.jpegThumbnail), highQualityThumbnail: imageMessage };
     } catch (error) {
       this.logger.warn(`Link preview sent without thumbnail: ${error}`);
       return {};
     }
+  }
+
+  private async downloadLinkPreviewImage(url: string): Promise<Buffer> {
+    const response = await axios.get(url, {
+      responseType: 'arraybuffer',
+      timeout: 3000,
+      maxContentLength: LINK_PREVIEW_IMAGE_MAX_BYTES,
+      ...publicHttpAgents(),
+    });
+    return Buffer.from(response.data);
   }
 
   private async sendMessage(
