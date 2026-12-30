@@ -337,7 +337,6 @@ export class BaileysStartupService extends ChannelStartupService {
   private static readonly STREAM_515_RECONNECT_GRACE_MS = 30_000;
   // The numeric WhatsApp stream-error code that triggers the grace-period reconnect above.
   private static readonly STREAM_ERROR_CODE_RECONNECT = '515';
-  // How long logoutInstance() waits for WhatsApp to confirm that the linked device was removed.
   private static readonly REMOVE_DEVICE_TIMEOUT_MS = 8_000;
 
   public stateConnection: wa.StateConnection = { state: 'close' };
@@ -395,12 +394,8 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   /**
-   * Ask WhatsApp to remove this linked device, and wait for the answer.
-   *
-   * Baileys' logout() sends the same `remove-companion-device` request without waiting for the reply and
-   * ends the socket right away. When the close wins, the phone keeps listing the device under Linked
-   * devices, and once the credentials are cleared there is nothing left here to remove it with.
-   * A rejection is expected too: WhatsApp may close the connection as soon as the device is gone.
+   * Baileys' logout() sends this request without waiting for the reply and closes the socket, so the phone
+   * may keep listing the device. A rejection is expected: WhatsApp may close the connection once it is gone.
    */
   private async removeLinkedDevice(client: WASocket) {
     const jid = client.user?.id;
