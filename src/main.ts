@@ -23,11 +23,12 @@ import { gateMiddleware, initializeRuntime, shutdown, startHeartbeat } from '@li
 import { setDB } from '@licensing/store';
 import * as Sentry from '@sentry/node';
 import { isCorsOriginAllowed } from '@utils/corsOrigin';
+import { jsonBodyParser } from '@utils/jsonBodyParser';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
 import cors from 'cors';
-import express, { json, NextFunction, Request, Response, urlencoded } from 'express';
+import express, { NextFunction, Request, Response, urlencoded } from 'express';
 import { join } from 'path';
 
 async function initWA() {
@@ -72,14 +73,7 @@ async function bootstrap() {
       credentials: configService.get<Cors>('CORS').CREDENTIALS,
     }),
     urlencoded({ extended: true, limit: '136mb' }),
-    json({
-      limit: '136mb',
-      verify: (req: any, _res, buf) => {
-        // Captura o RAW body para validação de HMAC (webhook EvoHub X-Hub-Signature-256).
-        // express.json() re-serializa o body; o HMAC do hub assina os bytes crus.
-        req.rawBody = buf;
-      },
-    }),
+    jsonBodyParser(),
     compression(),
   );
 

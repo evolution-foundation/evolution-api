@@ -76,6 +76,7 @@ function fakeSocket() {
 describe('BaileysStartupService contract', () => {
   let BaileysStartupService: any;
   let ConfigService: any;
+  let configService: any;
   let service: any;
   let socket: any;
   const prismaRef: { current: any } = { current: null };
@@ -85,7 +86,7 @@ describe('BaileysStartupService contract', () => {
     process.env.DATABASE_SAVE_DATA_INSTANCE = 'true';
     process.env.DATABASE_SAVE_DATA_NEW_MESSAGE = 'true';
     ({ BaileysStartupService } = await import('@api/integrations/channel/whatsapp/whatsapp.baileys.service'));
-    ({ ConfigService } = await import('@config/env.config'));
+    ({ ConfigService, configService } = await import('@config/env.config'));
   });
 
   beforeEach(async () => {
@@ -595,6 +596,149 @@ describe('BaileysStartupService contract', () => {
 
       expect(await service.getMessageForBaileys({ ...pollRow.key, fromMe: true })).toBe(undefined);
     });
+
+    describe('deleted for everyone', () => {
+      const sentRow = {
+        id: 'row-sent',
+        key: { id: 'DEL-1', remoteJid: ['[PHONE_REDACTED]', 's.whatsapp.net'].join('@'), fromMe: true },
+        message: { conversation: 'apagada' },
+        status: 'SERVER_ACK',
+      };
+      const deletionOf = (messageId: string) =>
+        vi.fn(async ({ where }: any) =>
+          where.messageId === messageId && where.instanceId === 'inst-id-1' && where.status === 'DELETED'
+            ? { id: 'update-1' }
+            : null,
+        );
+
+      it('still answers a retry for a message that was not deleted', async () => {
+        vi.spyOn(service, 'getMessage').mockResolvedValue(sentRow);
+
+        expect(await service.getMessageForBaileys({ ...sentRow.key })).toEqual(sentRow.message);
+      });
+
+      it.each([
+        ['the row status', { status: 'DELETED' }],
+        ['the deleted flag on the key', { key: { ...sentRow.key, deleted: true } }],
+      ])('does not resend a message marked deleted by %s', async (_label, mark) => {
+        vi.spyOn(service, 'getMessage').mockResolvedValue({ ...sentRow, ...mark });
+
+        expect(await service.getMessageForBaileys({ ...sentRow.key })).toBe(undefined);
+      });
+
+      it('does not resend a deleted message whose row was overwritten by a later edit', async () => {
+        vi.spyOn(service, 'getMessage').mockResolvedValue({ ...sentRow, status: 'EDITED' });
+        prismaRef.current.messageUpdate.findFirst = deletionOf(sentRow.id);
+
+        expect(await service.getMessageForBaileys({ ...sentRow.key })).toBe(undefined);
+      });
+
+      it('does not resend the message when the deletion cannot be checked', async () => {
+        vi.spyOn(service, 'getMessage').mockResolvedValue(sentRow);
+        vi.spyOn(service.logger, 'warn').mockImplementation(() => undefined);
+        prismaRef.current.messageUpdate.findFirst = vi.fn(async () => {
+          throw new Error('db down');
+        });
+
+        expect(await service.getMessageForBaileys({ ...sentRow.key })).toBe(undefined);
+      });
+
+      it('ignores a deletion recorded for another stored message', async () => {
+        vi.spyOn(service, 'getMessage').mockResolvedValue(sentRow);
+        prismaRef.current.messageUpdate.findFirst = deletionOf('another-row');
+
+        expect(await service.getMessageForBaileys({ ...sentRow.key })).toEqual(sentRow.message);
+      });
+    });
+  });
+
+  describe('deleteMessage', () => {
+    const remoteJid = ['[PHONE_REDACTED]', 's.whatsapp.net'].join('@');
+    const ownRow = { id: 'own-row', instanceId: 'inst-id-1', key: { id: 'DEL-2', remoteJid, fromMe: true } };
+    const otherRow = { id: 'other-row', instanceId: 'inst-id-2', key: { id: 'DEL-2', remoteJid, fromMe: true } };
+    let logicalDelete: boolean;
+
+    beforeEach(() => {
+      logicalDelete = configService.get('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE;
+      socket.sendMessage = vi.fn(async () => ({
+        key: { id: 'REVOKE-1', remoteJid, fromMe: true },
+        message: { protocolMessage: { key: { id: 'DEL-2' } } },
+      }));
+      prismaRef.current.message.findFirst = vi.fn(async ({ where }: any) =>
+        where.instanceId === 'inst-id-1' ? ownRow : otherRow,
+      );
+      prismaRef.current.message.deleteMany = vi.fn(async () => ({ count: 1 }));
+    });
+
+    afterEach(() => {
+      configService.get('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE = logicalDelete;
+    });
+
+    it("marks only this instance's copy as deleted", async () => {
+      configService.get('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE = true;
+
+      await service.deleteMessage({ id: 'DEL-2', remoteJid, fromMe: true });
+
+      expect(prismaRef.current.message.update).toHaveBeenCalledTimes(1);
+      expect(prismaRef.current.message.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'own-row' }, data: expect.objectContaining({ status: 'DELETED' }) }),
+      );
+    });
+
+    it("removes only this instance's copy when the delete is physical", async () => {
+      configService.get('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE = false;
+
+      await service.deleteMessage({ id: 'DEL-2', remoteJid, fromMe: true });
+
+      expect(prismaRef.current.message.deleteMany).toHaveBeenCalledWith({ where: { id: 'own-row' } });
+    });
+  });
+
+  describe('incoming message edit', () => {
+    const remoteJid = ['5511', '[EMAIL_REDACTED]'].join('');
+    const originalRow = {
+      id: 'row-edited',
+      key: { id: 'ORIG-1', remoteJid, fromMe: false },
+      message: { imageMessage: { mimetype: 'image/jpeg', caption: 'antes', mediaKey: 'a2V5' } },
+      status: 'DELIVERY_ACK',
+    };
+    const receiveEdit = async (editedMessage: unknown) => {
+      vi.spyOn(service, 'getMessage').mockResolvedValue(originalRow);
+      await socket.emitEvents({
+        'messages.upsert': {
+          type: 'notify',
+          messages: [
+            {
+              key: { id: 'EDIT-1', remoteJid, fromMe: false },
+              messageTimestamp: 1700000100,
+              message: { protocolMessage: { type: 14, key: originalRow.key, editedMessage } },
+            },
+          ],
+        },
+      });
+      await service.eventProcessingQueue;
+      return prismaRef.current.message.update.mock.calls.find(([args]: any) => args.where.id === originalRow.id)?.[0];
+    };
+
+    it.each([
+      ['no payload', null],
+      ['a payload with only metadata', { messageContextInfo: {} }],
+    ])('keeps the original content when the edit arrives with %s', async (_label, editedMessage) => {
+      const update = await receiveEdit(editedMessage);
+
+      expect(update.data).not.toHaveProperty('message');
+      expect(update.data).toEqual({ messageTimestamp: 1700000100, status: 'EDITED' });
+    });
+
+    it('stores the new content when the edit carries it', async () => {
+      const update = await receiveEdit({ conversation: 'depois' });
+
+      expect(update.data).toEqual({
+        message: { conversation: 'depois' },
+        messageTimestamp: 1700000100,
+        status: 'EDITED',
+      });
+    });
   });
 
   it('emits an incoming text message with its conversation text and pushName', async () => {
@@ -654,6 +798,92 @@ describe('BaileysStartupService contract', () => {
     );
   });
 
+  describe('logout', () => {
+    const open = async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+    };
+
+    // WhatsApp's answer to remove-companion-device, held until the test releases it.
+    const pendingRemoval = (target: any) => {
+      let confirm!: () => void;
+      target.query = vi.fn(
+        () => new Promise((resolve) => (confirm = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+      return () => confirm();
+    };
+
+    it('waits for WhatsApp to confirm the removal of the linked device before logging out and closing the socket', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(socket.query).toHaveBeenCalledWith(
+        {
+          tag: 'iq',
+          attrs: { to: '@s.whatsapp.net', type: 'set', xmlns: 'md' },
+          content: [{ tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } }],
+        },
+        expect.any(Number),
+      );
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirm();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+    });
+
+    it('logs out the socket it started with, even if another one was created while waiting for WhatsApp', async () => {
+      await open();
+      const confirm = pendingRemoval(socket);
+      const loggedOut = socket;
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(loggedOut.query).toHaveBeenCalled());
+      const next = fakeSocket();
+      socketRef.current = next;
+      await service.connectToWhatsapp();
+      confirm();
+      await loggingOut;
+
+      expect(loggedOut.logout).toHaveBeenCalledTimes(1);
+      expect(next.logout).not.toHaveBeenCalled();
+      expect(next.end).not.toHaveBeenCalled();
+    });
+
+    it('still logs out and clears the session when WhatsApp does not answer the removal', async () => {
+      await open();
+      socket.query = vi.fn(async () => {
+        throw new Error('Timed Out');
+      });
+
+      await service.logoutInstance();
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+      expect(service.connectionStatus.state).toBe('close');
+      expect(prismaRef.current.instance.update).toHaveBeenLastCalledWith({
+        where: { id: 'inst-id-1' },
+        data: { connectionStatus: 'close' },
+      });
+    });
+
+    it('does not ask WhatsApp to remove a device when the connection is not open', async () => {
+      socket.query = vi.fn();
+
+      await service.logoutInstance();
+
+      expect(socket.query).not.toHaveBeenCalled();
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('connection lifecycle and events', () => {
     const jid = ['5511', '900000003@s.whatsapp.net'].join('');
     const group = ['120363', '000000001@g.us'].join('');
@@ -690,6 +920,33 @@ describe('BaileysStartupService contract', () => {
         vi.useRealTimers();
       }
       expect(reconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits up to 8 s for WhatsApp to remove the linked device before logging out an open connection', async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+      let confirmRemoval!: () => void;
+      socket.query = vi.fn(
+        () => new Promise((resolve) => (confirmRemoval = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalledTimes(1));
+      await settle();
+
+      const [request, timeoutMs] = socket.query.mock.calls[0];
+      expect(timeoutMs).toBe(8_000);
+      expect(request.content).toEqual([
+        { tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } },
+      ]);
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirmRemoval();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
     });
 
     it('clears the stored credentials when WhatsApp rejects them (401) before any QR code', async () => {
@@ -784,6 +1041,55 @@ describe('BaileysStartupService contract', () => {
         expect.objectContaining({ status: 'ERROR', code: '479', keyId: 'OUT-1', remoteJid: jid }),
       );
       expect(emitted('messages.update').map((call) => call.data.status)).toEqual(['ERROR']);
+    });
+
+    describe('a message revoked for everyone', () => {
+      const revokedKey = { id: 'REV-1', remoteJid: jid, fromMe: true };
+
+      beforeEach(() => {
+        queryRawRef.current.mockResolvedValue([{ id: 'row-7', key: revokedKey }]);
+        prismaRef.current.messageUpdate.create = vi.fn(async ({ data }: any) => ({ id: 'update-7', ...data }));
+      });
+
+      it('marks the stored row and records the update as deleted', async () => {
+        service.configService.get('DATABASE').SAVE_DATA.MESSAGE_UPDATE = true;
+
+        await socket.emitEvents({ 'messages.update': [{ key: { ...revokedKey }, update: { message: null } }] });
+        await settle();
+
+        expect(prismaRef.current.message.update).toHaveBeenCalledWith({
+          where: { id: 'row-7' },
+          data: { status: 'DELETED' },
+        });
+        expect(prismaRef.current.messageUpdate.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({ keyId: 'REV-1', messageId: 'row-7', status: 'DELETED' }),
+        });
+        expect(emitted('messages.delete')[0].data).toEqual(expect.objectContaining({ id: 'REV-1', status: 'DELETED' }));
+      });
+
+      it('marks the stored row even when message updates are not saved', async () => {
+        service.configService.get('DATABASE').SAVE_DATA.MESSAGE_UPDATE = false;
+
+        await socket.emitEvents({ 'messages.update': [{ key: { ...revokedKey }, update: { message: null } }] });
+        await settle();
+
+        expect(prismaRef.current.message.update).toHaveBeenCalledWith({
+          where: { id: 'row-7' },
+          data: { status: 'DELETED' },
+        });
+        expect(prismaRef.current.messageUpdate.create).not.toHaveBeenCalled();
+      });
+
+      it('still emits the deletion when the row cannot be marked', async () => {
+        prismaRef.current.message.update.mockRejectedValueOnce(new Error('db down'));
+        const warn = vi.spyOn(service.logger, 'warn').mockImplementation(() => undefined);
+
+        await socket.emitEvents({ 'messages.update': [{ key: { ...revokedKey }, update: { message: null } }] });
+        await settle();
+
+        expect(emitted('messages.delete')).toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('row-7'));
+      });
     });
 
     it('keeps the unread count of chats from the history sync', async () => {
@@ -884,10 +1190,7 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
-  // Known bug: prepareMessage() flattens extendedTextMessage into `conversation` and deletes it,
-  // so the reply's contextInfo (quotedMessage) never reaches the payload. it.fails keeps the
-  // gap visible without failing CI; it must become a plain `it` when the payload is fixed.
-  it.fails('keeps the quoted message of a reply in the emitted payload', async () => {
+  it('keeps the quoted message of a reply in the emitted payload', async () => {
     const key = { id: 'IN-2', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false };
     await socket.emitEvents({
       'messages.upsert': {
@@ -920,6 +1223,7 @@ describe('BaileysStartupService contract', () => {
           messageType: 'conversation',
           message: expect.objectContaining({ conversation: 'resposta' }),
           contextInfo: expect.objectContaining({
+            stanzaId: 'ORIG-1',
             quotedMessage: expect.objectContaining({ conversation: 'pergunta original' }),
           }),
         }),

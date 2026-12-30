@@ -94,7 +94,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
-import { publicHttpAgents, resolvePublicHost } from '@utils/outboundAddress';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -113,10 +113,12 @@ import makeWASocket, {
   ConnectionState,
   Contact,
   decryptPollVote,
+  DEFAULT_CONNECTION_CONFIG,
   delay,
   DisconnectReason,
   downloadContentFromMessage,
   downloadMediaMessage,
+  generateLinkPreviewIfRequired,
   generateMessageIDV2,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
@@ -124,6 +126,7 @@ import makeWASocket, {
   GetCatalogOptions,
   getContentType,
   getDevice,
+  getUrlInfo,
   GroupMetadata,
   isJidBroadcast,
   isJidGroup,
@@ -139,6 +142,7 @@ import makeWASocket, {
   prepareWAMessageMedia,
   Product,
   proto,
+  S_WHATSAPP_NET,
   UserFacingSocketConfig,
   WACallEvent,
   WAMediaUpload,
@@ -146,6 +150,7 @@ import makeWASocket, {
   WAMessageKey,
   WAPresence,
   WASocket,
+  WAUrlInfo,
 } from 'baileys';
 import { Label } from 'baileys/lib/Types/Label';
 import { LabelAssociation } from 'baileys/lib/Types/LabelAssociation';
@@ -155,7 +160,6 @@ import { createCipheriv, createHash, createHmac, randomBytes } from 'crypto';
 import EventEmitter2 from 'eventemitter2';
 import ffmpeg from 'fluent-ffmpeg';
 import FormData from 'form-data';
-import { getLinkPreview } from 'link-preview-js';
 import Long from 'long';
 import mimeTypes from 'mime-types';
 import NodeCache from 'node-cache';
@@ -187,6 +191,25 @@ export type ChatRaw = {
   instanceId: string;
   name?: string;
   unreadMessages?: number;
+};
+
+type MediaMessagePayload = { message: Record<string, unknown> } & Record<string, unknown>;
+
+const S3_MEDIA_TIMEOUT_MS = 60_000;
+
+const toS3KeySegment = (value: string | null | undefined) =>
+  String(value ?? '')
+    .replace(/[/\\]/g, '_')
+    .replace(/^\.+$/, '_');
+
+class TimeoutError extends Error {}
+
+const withTimeout = <T>(task: Promise<T>, ms: number, label: string): Promise<T> => {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TimeoutError(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
 };
 
 const groupMetadataCache = new CacheService(new CacheEngine(configService, 'groups').getEngine());
@@ -317,6 +340,7 @@ export class BaileysStartupService extends ChannelStartupService {
   private static readonly STREAM_515_RECONNECT_GRACE_MS = 30_000;
   // The numeric WhatsApp stream-error code that triggers the grace-period reconnect above.
   private static readonly STREAM_ERROR_CODE_RECONNECT = '515';
+  private static readonly REMOVE_DEVICE_TIMEOUT_MS = 8_000;
 
   public stateConnection: wa.StateConnection = { state: 'close' };
 
@@ -339,9 +363,14 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.messageProcessor.onDestroy();
 
-    if (this.client) {
+    // The socket being logged out: waiting for WhatsApp below must not end up logging out another one.
+    const client = this.client;
+
+    if (client) {
+      await this.removeLinkedDevice(client);
+
       try {
-        await this.client.logout('Log out instance: ' + this.instanceName);
+        await client.logout('Log out instance: ' + this.instanceName);
       } catch (error) {
         // Downgraded to warn: logout failures here are recoverable — the
         // credential cleanup below still runs and the DB row is forced to 'close'.
@@ -352,8 +381,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
       // Improved socket cleanup.
       try {
-        this.client.ws?.close();
-        this.client.end(new Error('Instance logout'));
+        client.ws?.close();
+        client.end(new Error('Instance logout'));
       } catch {
         // ignore — ws may already be closed
       }
@@ -365,6 +394,33 @@ export class BaileysStartupService extends ChannelStartupService {
     this.stateConnection = { state: 'close', statusReason: 401 };
 
     await this.clearStoredCredentials(eventOrder);
+  }
+
+  /**
+   * Baileys' logout() sends this request without waiting for the reply and closes the socket, so the phone
+   * may keep listing the device. A rejection is expected: WhatsApp may close the connection once it is gone.
+   */
+  private async removeLinkedDevice(client: WASocket) {
+    const jid = client.user?.id;
+    if (!jid || this.stateConnection?.state !== 'open') {
+      return;
+    }
+
+    try {
+      await client.query(
+        {
+          tag: 'iq',
+          attrs: { to: S_WHATSAPP_NET, type: 'set', xmlns: 'md' },
+          content: [{ tag: 'remove-companion-device', attrs: { jid, reason: 'user_initiated' } }],
+        },
+        BaileysStartupService.REMOVE_DEVICE_TIMEOUT_MS,
+      );
+      this.logger.info('logoutInstance: WhatsApp confirmed that the linked device was removed');
+    } catch (error) {
+      this.logger.warn(
+        `logoutInstance: no answer to remove-companion-device (${(error as Error)?.message}); the phone may still list this device`,
+      );
+    }
   }
 
   /**
@@ -773,6 +829,11 @@ export class BaileysStartupService extends ChannelStartupService {
       return undefined;
     }
 
+    if (await this.isMessageDeleted(stored)) {
+      this.logger.verbose(`Message ${key.id} was deleted for everyone, not resending it`);
+      return undefined;
+    }
+
     const messageSecret = stored.message.messageContextInfo?.messageSecret as unknown;
     if (typeof messageSecret !== 'string') {
       return stored.message;
@@ -782,6 +843,25 @@ export class BaileysStartupService extends ChannelStartupService {
       ...stored.message,
       messageContextInfo: { ...stored.message.messageContextInfo, messageSecret: Buffer.from(messageSecret, 'base64') },
     };
+  }
+
+  /** A later EDITED or ack write can overwrite the row mark, so the DELETED MessageUpdate is checked too. */
+  private async isMessageDeleted(stored: any): Promise<boolean> {
+    if (stored.status === 'DELETED' || stored.key?.deleted === true) {
+      return true;
+    }
+
+    try {
+      const deletion = await this.prismaRepository.messageUpdate.findFirst({
+        where: { messageId: stored.id, instanceId: this.instanceId, status: 'DELETED' },
+        select: { id: true },
+      });
+
+      return !!deletion;
+    } catch (error) {
+      this.logger.warn(`Failed to check whether message ${stored.id} was deleted: ${error?.message ?? error}`);
+      return true;
+    }
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {
@@ -1529,10 +1609,13 @@ export class BaileysStartupService extends ChannelStartupService {
                 ? Math.floor(received?.messageTimestamp.toNumber())
                 : Math.floor(received?.messageTimestamp as number);
 
+              const editedContent = editedMessage.editedMessage as any;
+              const hasEditedContent = !!getContentType(editedContent);
+
               await this.prismaRepository.message.update({
                 where: { id: (oldMessage as any).id },
                 data: {
-                  message: editedMessage.editedMessage as any,
+                  ...(hasEditedContent ? { message: editedContent } : {}),
                   messageTimestamp: editedMessageTimestamp,
                   status: 'EDITED',
                 },
@@ -1701,8 +1784,6 @@ export class BaileysStartupService extends ChannelStartupService {
             content?.ptvMessage ||
             content?.audioMessage;
 
-          const isVideo = content?.videoMessage;
-
           if (this.localSettings.readMessages && received.key.id !== 'status@broadcast') {
             await this.client.readMessages([received.key]);
           }
@@ -1741,10 +1822,13 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
+          let storedMessageId: string | undefined;
+
           if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
             // eslint-disable-next-line @typescript-eslint/no-unused-vars
             const { pollUpdates, ...messageData } = messageRaw as any;
             const msg = await this.prismaRepository.message.create({ data: messageData });
+            storedMessageId = msg.id;
 
             const { remoteJid } = received.key;
             const timestamp = msg.messageTimestamp;
@@ -1769,62 +1853,10 @@ export class BaileysStartupService extends ChannelStartupService {
             } else {
               this.logger.info('Ignoring duplicate read message update to avoid deadlock');
             }
+          }
 
-            if (isMedia) {
-              if (this.configService.get<S3>('S3').ENABLE) {
-                try {
-                  if (isVideo && !this.configService.get<S3>('S3').SAVE_VIDEO) {
-                    this.logger.warn('Video upload is disabled. Skipping video upload.');
-                    // Skip video upload by returning early from this block
-                    return;
-                  }
-
-                  const message: any = { ...received, message: content };
-
-                  // Verificação adicional para garantir que há conteúdo de mídia real
-                  const hasRealMedia = this.hasValidMediaContent(message);
-
-                  if (!hasRealMedia) {
-                    this.logger.warn('Message detected as media but contains no valid media content');
-                  } else {
-                    const media = await this.getBase64FromMediaMessage({ message }, true);
-
-                    if (!media) {
-                      this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
-                      return;
-                    }
-
-                    const { buffer, mediaType, fileName, size } = media;
-                    const mimetype = mimeTypes.lookup(fileName).toString();
-                    const fullName = join(
-                      `${this.instance.id}`,
-                      received.key.remoteJid,
-                      mediaType,
-                      `${Date.now()}_${fileName}`,
-                    );
-                    await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
-
-                    await this.prismaRepository.media.create({
-                      data: {
-                        messageId: msg.id,
-                        instanceId: this.instanceId,
-                        type: mediaType,
-                        fileName: fullName,
-                        mimetype,
-                      },
-                    });
-
-                    const mediaUrl = await s3Service.getObjectUrl(fullName);
-
-                    (messageRaw.message as any).mediaUrl = mediaUrl;
-
-                    await this.prismaRepository.message.update({ where: { id: msg.id }, data: messageRaw });
-                  }
-                } catch (error) {
-                  this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
-                }
-              }
-            }
+          if (isMedia && this.configService.get<S3>('S3').ENABLE) {
+            await this.uploadMediaToS3({ ...received, message: content }, messageRaw, storedMessageId);
           }
 
           if (this.localWebhook.enabled) {
@@ -2081,8 +2113,21 @@ export class BaileysStartupService extends ChannelStartupService {
           if (update.message === null && update.status === undefined) {
             this.sendDataWebhook(Events.MESSAGES_DELETE, { ...key, status: 'DELETED' });
 
+            if (findMessage?.id) {
+              try {
+                await this.prismaRepository.message.update({
+                  where: { id: findMessage.id },
+                  data: { status: 'DELETED' },
+                });
+              } catch (error) {
+                this.logger.warn(
+                  `Failed to mark revoked message ${findMessage.id} as deleted: ${error?.message ?? error}`,
+                );
+              }
+            }
+
             if (this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE)
-              await this.prismaRepository.messageUpdate.create({ data: message });
+              await this.prismaRepository.messageUpdate.create({ data: { ...message, status: 'DELETED' } });
 
             if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
               this.chatwootService.eventWhatsapp(
@@ -2629,45 +2674,20 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async generateLinkPreview(text: string) {
-    try {
-      const linkRegex = /https?:\/\/[^\s]+/;
-      const match = text.match(linkRegex);
-
-      if (!match) return undefined;
-
-      // Trim common trailing punctuation that may follow URLs in natural text
-      const url = match[0].replace(/[.,);\]]+$/u, '');
-      if (!url) return undefined;
-
-      const previewData = (await getLinkPreview(url, {
-        imagesPropertyType: 'og', // fetches only open-graph images
-        resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
-        headers: {
-          'user-agent': 'googlebot', // fetches with googlebot to prevent login pages
-        },
-      })) as any;
-
-      if (!previewData || !previewData.title) return undefined;
-
-      const image = previewData.images && previewData.images.length > 0 ? previewData.images[0] : undefined;
-
-      return {
-        externalAdReply: {
-          title: previewData.title,
-          body: previewData.description,
-          mediaType: 2, // 2 for video/image preview, though usually 1 is for thumbnail
-          thumbnailUrl: image,
-          sourceUrl: url,
-          mediaUrl: url,
-          renderLargerThumbnail: true,
-          // showAdAttribution: true // Removed to prevent "Sent via ad" label
-        },
-      };
-    } catch (error) {
-      this.logger.error(`Error generating link preview: ${error}`);
-      return undefined;
-    }
+  private async generateLinkPreview(text: string): Promise<WAUrlInfo | false> {
+    const userAgent = this.configService.get<Baileys>('BAILEYS')?.LINK_PREVIEW_USER_AGENT || 'googlebot';
+    const preview = await generateLinkPreviewIfRequired(
+      text,
+      (url) =>
+        getUrlInfo(url, {
+          thumbnailWidth: DEFAULT_CONNECTION_CONFIG.linkPreviewImageThumbnailWidth,
+          fetchOpts: { timeout: 3000, headers: { 'user-agent': userAgent } },
+          uploadImage: this.client.waUploadToServer,
+          logger: this.client.logger,
+        }),
+      this.client.logger,
+    );
+    return preview ?? false;
   }
 
   private async sendMessage(
@@ -2891,12 +2911,10 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      const linkPreview = options?.linkPreview === false ? false : undefined;
-
-      let previewContext: any = undefined;
-      if (linkPreview !== false && (message as any)?.conversation) {
-        previewContext = await this.generateLinkPreview((message as any).conversation);
-      }
+      const linkPreview =
+        options?.linkPreview !== false && (message as any)?.conversation
+          ? await this.generateLinkPreview((message as any).conversation)
+          : false;
 
       let quoted: WAMessage;
 
@@ -2950,7 +2968,7 @@ export class BaileysStartupService extends ChannelStartupService {
           quoted,
           options?.messageId ?? null,
           group?.ephemeralDuration,
-          previewContext,
+          undefined,
           additionalNodes,
           // group?.participants,
         );
@@ -2965,7 +2983,6 @@ export class BaileysStartupService extends ChannelStartupService {
             unsigned: false,
           },
           disappearingMode: { initiator: 0 },
-          ...previewContext,
         };
         messageSent = await this.sendMessage(
           sender,
@@ -2996,8 +3013,6 @@ export class BaileysStartupService extends ChannelStartupService {
         messageSent?.message?.ptvMessage ||
         messageSent?.message?.audioMessage;
 
-      const isVideo = messageSent?.message?.videoMessage;
-
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled && !isIntegration) {
         this.chatwootService.eventWhatsapp(
           Events.SEND_MESSAGE,
@@ -3022,53 +3037,7 @@ export class BaileysStartupService extends ChannelStartupService {
         const msg = await this.prismaRepository.message.create({ data: messageRaw });
 
         if (isMedia && this.configService.get<S3>('S3').ENABLE) {
-          try {
-            if (isVideo && !this.configService.get<S3>('S3').SAVE_VIDEO) {
-              throw new Error('Video upload is disabled.');
-            }
-
-            const message: any = messageRaw;
-
-            // Verificação adicional para garantir que há conteúdo de mídia real
-            const hasRealMedia = this.hasValidMediaContent(message);
-
-            if (!hasRealMedia) {
-              this.logger.warn('Message detected as media but contains no valid media content');
-            } else {
-              const media = await this.getBase64FromMediaMessage({ message }, true);
-
-              if (!media) {
-                this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
-                return;
-              }
-
-              const { buffer, mediaType, fileName, size } = media;
-
-              const mimetype = mimeTypes.lookup(fileName).toString();
-
-              const fullName = join(
-                `${this.instance.id}`,
-                messageRaw.key.remoteJid,
-                `${messageRaw.key.id}`,
-                mediaType,
-                fileName,
-              );
-
-              await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
-
-              await this.prismaRepository.media.create({
-                data: { messageId: msg.id, instanceId: this.instanceId, type: mediaType, fileName: fullName, mimetype },
-              });
-
-              const mediaUrl = await s3Service.getObjectUrl(fullName);
-
-              messageRaw.message.mediaUrl = mediaUrl;
-
-              await this.prismaRepository.message.update({ where: { id: msg.id }, data: messageRaw });
-            }
-          } catch (error) {
-            this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
-          }
+          await this.uploadMediaToS3(messageSent, messageRaw, msg.id);
         }
       }
 
@@ -4825,7 +4794,7 @@ export class BaileysStartupService extends ChannelStartupService {
         if (messageId) {
           const isLogicalDeleted = configService.get<Database>('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE;
           let message = await this.prismaRepository.message.findFirst({
-            where: { key: { path: jsonPath('id'), equals: messageId } },
+            where: { instanceId: this.instanceId, key: { path: jsonPath('id'), equals: messageId } },
           });
           if (isLogicalDeleted) {
             if (!message) return response;
@@ -4881,6 +4850,88 @@ export class BaileysStartupService extends ChannelStartupService {
       ptvMessage: 'video',
     };
     return map[mediaType] || null;
+  }
+
+  private async uploadMediaToS3(
+    message: WAMessage,
+    messageRaw: MediaMessagePayload,
+    storedMessageId?: string,
+  ): Promise<void> {
+    const upload = this.storeMediaInS3(message, { ...messageRaw, message: { ...messageRaw.message } }, storedMessageId);
+
+    try {
+      const mediaUrl = await withTimeout(upload, S3_MEDIA_TIMEOUT_MS, 'S3 media upload');
+
+      if (mediaUrl) {
+        messageRaw.message.mediaUrl = mediaUrl;
+      }
+    } catch (error) {
+      this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
+
+      if (error instanceof TimeoutError) {
+        upload.catch((late) =>
+          this.logger.error(['Error on upload file to minio after timeout', late?.message, late?.stack]),
+        );
+      }
+    }
+  }
+
+  private async storeMediaInS3(
+    message: WAMessage,
+    snapshot: MediaMessagePayload,
+    storedMessageId?: string,
+  ): Promise<string | undefined> {
+    if (message.message?.videoMessage && !this.configService.get<S3>('S3').SAVE_VIDEO) {
+      this.logger.warn('Video upload is disabled. Skipping video upload.');
+      return;
+    }
+
+    if (!this.hasValidMediaContent(message)) {
+      this.logger.warn('Message detected as media but contains no valid media content');
+      return;
+    }
+
+    const media = await this.getBase64FromMediaMessage({ message } as getBase64FromMediaMessageDto, true);
+
+    if (!media) {
+      this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
+      return;
+    }
+
+    const { buffer, mediaType, fileName, size } = media;
+    const mimetype = mimeTypes.lookup(fileName).toString();
+    const fullName = join(
+      ...[this.instance.id, message.key.remoteJid, message.key.id, mediaType, fileName].map(toS3KeySegment),
+    );
+
+    const uploaded = await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
+
+    if (uploaded instanceof Error) {
+      throw uploaded;
+    }
+
+    if (storedMessageId) {
+      await this.prismaRepository.media.create({
+        data: {
+          messageId: storedMessageId,
+          instanceId: this.instanceId,
+          type: mediaType,
+          fileName: fullName,
+          mimetype,
+        },
+      });
+    }
+
+    const mediaUrl = await s3Service.getObjectUrl(fullName);
+
+    if (storedMessageId) {
+      await this.prismaRepository.message.update({
+        where: { id: storedMessageId },
+        data: { ...snapshot, message: { ...snapshot.message, mediaUrl } } as Prisma.MessageUncheckedUpdateInput,
+      });
+    }
+
+    return mediaUrl;
   }
 
   public async getBase64FromMediaMessage(data: getBase64FromMediaMessageDto, getBuffer = false) {
@@ -5997,6 +6048,10 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (messageRaw.message.extendedTextMessage) {
+      const { stanzaId, quotedMessage } = messageRaw.message.extendedTextMessage.contextInfo ?? {};
+      if (stanzaId) {
+        messageRaw.contextInfo = { ...messageRaw.contextInfo, stanzaId, quotedMessage };
+      }
       messageRaw.messageType = 'conversation';
       messageRaw.message.conversation = messageRaw.message.extendedTextMessage.text;
       delete messageRaw.message.extendedTextMessage;

@@ -9,6 +9,7 @@ vi.mock('@api/server.module', () => ({}));
 import { ChatwootService } from '@api/integrations/chatbot/chatwoot/services/chatwoot.service';
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
 import { ConfigService } from '@config/env.config';
+import i18next from '@utils/i18n';
 
 const instance = { instanceName: 'cw-test', instanceId: 'instance-id' };
 const lid = '123456789012345@lid';
@@ -43,7 +44,10 @@ function fakeClient() {
 
 function buildService() {
   const client = fakeClient();
-  const waInstance = { profilePicture: vi.fn(async () => ({ profilePictureUrl: null })) };
+  const waInstance = {
+    instanceId: instance.instanceId,
+    profilePicture: vi.fn(async () => ({ profilePictureUrl: null })),
+  };
   const service: any = new ChatwootService(
     { waInstances: { [instance.instanceName]: waInstance } } as any,
     new ConfigService(),
@@ -209,6 +213,25 @@ describe('ChatwootService.eventWhatsapp', () => {
 
     expect(createMessage).not.toHaveBeenCalled();
   });
+
+  it('looks the quoted message up only in the instance that received the reply', async () => {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'REPLY-1', remoteJid: phoneJid, fromMe: false },
+      pushName: 'Maria',
+      message: { conversation: 'sim, pode ser' },
+      messageType: 'conversation',
+      contextInfo: { stanzaId: 'QUOTED-1', quotedMessage: { conversation: 'amanhã às 10?' } },
+    });
+
+    expect(service.prismaRepository.message.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ instanceId: instance.instanceId }),
+    });
+  });
 });
 
 describe('ChatwootService.markMessageAsFailed', () => {
@@ -360,6 +383,128 @@ describe('ChatwootService bot contact', () => {
     expect(waInstance.connectToWhatsapp).not.toHaveBeenCalled();
   });
 
+  it.each(['en', 'pt-BR', 'es'])('has the QR code failure warning translated to %s', (language) => {
+    expect(i18next.getResource(language, 'translation', 'cw.inbox.qrError')).toEqual(expect.any(String));
+  });
+
+  it('warns the bot conversation when the instance fails to connect on init', async () => {
+    const { service, waInstance } = botService();
+    waInstance.connectToWhatsapp.mockRejectedValue(new Error('connection failure'));
+
+    await service.receiveWebhook(instance, botMessage('/init'));
+
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('warns the bot conversation when the QR code event comes without the image', async () => {
+    const { service } = botService();
+    const createBotQr = vi.spyOn(service, 'createBotQr').mockResolvedValue({ id: 2 });
+
+    await service.eventWhatsapp('qrcode.updated', instance, { statusCode: 200 });
+
+    expect(createBotQr).not.toHaveBeenCalled();
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  const qrEvent = { qrcode: { base64: 'data:image/png;base64,AAAA' } };
+
+  it('posts the QR code without a warning when the image comes', async () => {
+    const { service } = botService();
+    const createBotQr = vi.spyOn(service, 'createBotQr').mockResolvedValue({ id: 2 });
+
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+
+    expect(createBotQr).toHaveBeenCalledWith(
+      instance,
+      expect.any(String),
+      'incoming',
+      expect.anything(),
+      'cw-test.png',
+    );
+    expect(service.createBotMessage).not.toHaveBeenCalled();
+  });
+
+  it('warns the bot conversation when Chatwoot rejects the QR code upload', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'findContact').mockResolvedValue({ id: 9, identifier: '123456' });
+    vi.spyOn(service, 'getOrOpenBotConversation').mockResolvedValue({ id: 5 });
+    const upload = vi.spyOn(axios, 'request').mockRejectedValue(new Error('413 Payload Too Large'));
+
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+
+    expect(upload).toHaveBeenCalled();
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('warns the bot conversation when posting the QR code throws', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'createBotQr').mockRejectedValue(new Error('upload failure'));
+
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('does not throw when the QR code failure warning cannot be posted either', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'createBotQr').mockRejectedValue(new Error('upload failure'));
+    service.createBotMessage.mockRejectedValue(new Error('chatwoot down'));
+
+    await expect(service.eventWhatsapp('qrcode.updated', instance, qrEvent)).resolves.toBeUndefined();
+    expect(service.createBotMessage).toHaveBeenCalledWith(instance, i18next.t('cw.inbox.qrError'), 'incoming');
+  });
+
+  it('does not warn about the QR code when the bot contact is disabled', async () => {
+    const { service } = botService();
+    const getConfig = service.configService.get.bind(service.configService);
+    vi.spyOn(service.configService, 'get').mockImplementation((key: string) =>
+      key === 'CHATWOOT' ? { ...getConfig(key), BOT_CONTACT: false } : getConfig(key),
+    );
+
+    await service.eventWhatsapp('qrcode.updated', instance, { statusCode: 200 });
+
+    expect(service.createBotMessage).not.toHaveBeenCalled();
+  });
+
+  it('warns once while the QR code keeps failing, and again after a QR code is posted', async () => {
+    const { service } = botService();
+    const createBotQr = vi.spyOn(service, 'createBotQr').mockResolvedValue(undefined);
+    const qrError = () =>
+      service.createBotMessage.mock.calls.filter(([, text]) => text === i18next.t('cw.inbox.qrError'));
+
+    for (let i = 0; i < 3; i++) await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    expect(qrError()).toHaveLength(1);
+
+    createBotQr.mockResolvedValueOnce({ id: 2 });
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    expect(qrError()).toHaveLength(2);
+  });
+
+  it('warns again on a new init after the QR code failure was already reported', async () => {
+    const { service, waInstance } = botService();
+    vi.spyOn(service, 'createBotQr').mockResolvedValue(undefined);
+    waInstance.connectToWhatsapp.mockRejectedValue(new Error('connection failure'));
+
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    await service.receiveWebhook(instance, botMessage('/init'));
+
+    expect(service.createBotMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the QR code failure state off Object.prototype for a "__proto__" instance name', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'createBotQr').mockResolvedValue(undefined);
+
+    try {
+      await service.eventWhatsapp('qrcode.updated', { instanceName: '__proto__' }, qrEvent);
+
+      expect(({} as any).qrErrorNotified).toBeUndefined();
+    } finally {
+      delete (Object.prototype as any).qrErrorNotified;
+    }
+  });
+
   it('reopens the latest resolved bot conversation of the inbox to post the QR code', async () => {
     const { service, client } = buildService();
     vi.spyOn(service, 'findContact').mockResolvedValue({ id: 9, identifier: '123456' });
@@ -411,5 +556,123 @@ describe('ChatwootService read receipts', () => {
     });
 
     expect(markMessageAsRead.mock.calls).toEqual([[{ readMessages: [key] }]]);
+  });
+});
+
+describe('ChatwootService.eventWhatsapp, templates, buttons and button replies', () => {
+  // What reaches Chatwoot for a message: the content createMessage() gets, or undefined when it is dropped.
+  const contentFor = async (message: Record<string, unknown>, messageType: string) => {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    const createMessage = vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: `IN-${messageType}`, remoteJid: phoneJid, fromMe: false },
+      pushName: 'Maria',
+      message,
+      messageType,
+    });
+
+    return createMessage.mock.calls[0]?.[2];
+  };
+
+  const buttons = [
+    { name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: 'Confirm', id: 'yes' }) },
+    { name: 'cta_url', buttonParamsJson: JSON.stringify({ display_text: 'Open site', url: 'https://example.com' }) },
+  ];
+  const node = {
+    header: { title: 'Appointment' },
+    body: { text: 'Tomorrow at 10' },
+    footer: { text: 'Reply below' },
+    nativeFlowMessage: { buttons },
+  };
+
+  it('shows a Cloud API template with its header, body, footer and buttons', async () => {
+    const content = await contentFor({ templateMessage: { interactiveMessageTemplate: node } }, 'templateMessage');
+
+    expect(content).toBe('**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**');
+  });
+
+  it('shows a classic template by its text', async () => {
+    const content = await contentFor(
+      { templateMessage: { hydratedTemplate: { hydratedContentText: 'Your code is ready' } } },
+      'templateMessage',
+    );
+
+    expect(content).toBe('Your code is ready');
+  });
+
+  it('shows a message with buttons other than PIX, instead of dropping it', async () => {
+    const content = await contentFor({ interactiveMessage: node }, 'interactiveMessage');
+
+    expect(content).toBe('**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**');
+  });
+
+  it.each([
+    [{ templateButtonReplyMessage: { selectedDisplayText: 'Confirm' } }, 'templateButtonReplyMessage'],
+    [{ buttonsResponseMessage: { selectedDisplayText: 'Confirm' } }, 'buttonsResponseMessage'],
+    [
+      {
+        interactiveResponseMessage: {
+          nativeFlowResponseMessage: { name: 'quick_reply', paramsJson: JSON.stringify({ display_text: 'Confirm' }) },
+        },
+      },
+      'interactiveResponseMessage',
+    ],
+  ])('shows the reply to a button (%#)', async (message, messageType) => {
+    expect(await contentFor(message, messageType)).toBe('Confirm');
+  });
+
+  it('shows the id of a reply to a template button that has no label', async () => {
+    const content = await contentFor(
+      { templateButtonReplyMessage: { selectedId: 'yes' } },
+      'templateButtonReplyMessage',
+    );
+
+    expect(content).toBe('yes');
+  });
+
+  // The same prompt in the classic forms Baileys delivers: a hydrated template and a buttons message.
+  const laidOut = '**Appointment**\n\nTomorrow at 10\n\n*Reply below*\n\n---\n↩ **Confirm**\n↩ **Open site**';
+
+  it('shows a classic template with its title, footer and buttons', async () => {
+    const hydratedTemplate = {
+      hydratedTitleText: 'Appointment',
+      hydratedContentText: 'Tomorrow at 10',
+      hydratedFooterText: 'Reply below',
+      hydratedButtons: [
+        { index: 0, quickReplyButton: { displayText: 'Confirm', id: 'yes' } },
+        { index: 1, urlButton: { displayText: 'Open site', url: 'https://example.com' } },
+      ],
+    };
+
+    expect(await contentFor({ templateMessage: { hydratedTemplate } }, 'templateMessage')).toBe(laidOut);
+  });
+
+  it('shows a classic buttons message with its header, footer and buttons', async () => {
+    const buttonsMessage = {
+      text: 'Appointment',
+      contentText: 'Tomorrow at 10',
+      footerText: 'Reply below',
+      buttons: [
+        { buttonId: 'yes', buttonText: { displayText: 'Confirm' } },
+        { buttonId: 'site', buttonText: { displayText: 'Open site' } },
+      ],
+    };
+
+    expect(await contentFor({ buttonsMessage }, 'buttonsMessage')).toBe(laidOut);
+  });
+
+  it('keeps the title of a classic template in the history import', () => {
+    const { service } = buildService();
+    const hydratedTemplate = { hydratedTitleText: 'Appointment', hydratedContentText: 'Tomorrow at 10' };
+
+    const content = chatwootImport.getContentMessage(service, {
+      key: { id: 'OLD-1', remoteJid: phoneJid, fromMe: true },
+      message: { templateMessage: { hydratedTemplate } },
+    } as any);
+
+    expect(content).toBe('*Appointment*\n\nTomorrow at 10');
   });
 });

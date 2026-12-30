@@ -329,6 +329,7 @@ export type Pusher = { ENABLED: boolean; GLOBAL?: GlobalPusher; EVENTS: EventsPu
 export type ConfigSessionPhone = { CLIENT: string; NAME: string };
 export type Baileys = {
   VERSION?: string;
+  LINK_PREVIEW_USER_AGENT: string;
   VERSION_NEGATIVE_TTL_SECONDS: number;
   RECONNECT: { MAX_ATTEMPTS: number; CIRCUIT_MAX_DROPS: number; CIRCUIT_WINDOW_MS: number; STABLE_MS: number };
 };
@@ -880,6 +881,7 @@ export class ConfigService {
           CIRCUIT_WINDOW_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_CIRCUIT_WINDOW_MS, 1_800_000),
           STABLE_MS: nonNegativeInteger(process.env.CONFIG_RECONNECT_STABLE_MS, 120_000),
         },
+        LINK_PREVIEW_USER_AGENT: process.env?.CONFIG_BAILEYS_LINK_PREVIEW_USER_AGENT || 'googlebot',
       },
       QRCODE: {
         LIMIT: Number.parseInt(process.env.QRCODE_LIMIT) || 30,
