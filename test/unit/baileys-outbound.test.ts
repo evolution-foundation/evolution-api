@@ -84,9 +84,9 @@ describe('Baileys status recipients', () => {
   const me = jid(99);
   const lid = '12345@lid';
 
-  async function sendStatus(recipients: string[], allContacts = false) {
+  async function sendStatus(recipients: string[], allContacts = false, senderLid: string | null = '12345:3@lid') {
     const service = fakeService();
-    service.client.user = { id: me.replace('@', ':3@'), lid: '12345:3@lid' };
+    service.client.user = { id: me.replace('@', ':3@'), lid: senderLid ?? undefined };
     service.client.sendMessage = vi.fn().mockResolvedValue({ key: { id: 'status-id' } });
     service.prismaRepository = {
       contact: {
@@ -127,6 +127,31 @@ describe('Baileys status recipients', () => {
 
   it('keeps just one sender when both addresses are listed', async () => {
     expect(await sendStatus([me, jid(1), lid])).toEqual([[me, jid(1)]]);
+  });
+
+  it('includes the phone JID when the account has no LID', async () => {
+    expect(await sendStatus([jid(1)], false, null)).toEqual([[jid(1), me]]);
+  });
+
+  it('recognizes the sender and another contact supplied as phone numbers', async () => {
+    expect(await sendStatus([jid(1).split('@')[0], me.split('@')[0]])).toEqual([[jid(1), me]]);
+  });
+
+  it('rejects when the batch containing the sender fails after a full batch', async () => {
+    const service = fakeService();
+    service.client.user = { id: me };
+    const failure = new Error('sender batch failed');
+    service.client.sendMessage = vi
+      .fn()
+      .mockResolvedValueOnce({ key: { id: 'status-id' } })
+      .mockRejectedValueOnce(failure);
+    const status = {
+      content: { text: 'Hello' },
+      option: { statusJidList: Array.from({ length: 10 }, (_, i) => jid(i)) },
+    };
+
+    await expect(service.sendMessage('status@broadcast', { status })).rejects.toBe(failure);
+    expect(service.client.sendMessage.mock.calls[1][2]).toMatchObject({ messageId: 'status-id', statusJidList: [me] });
   });
 
   it('does not send only to the sender when no contacts qualify', async () => {

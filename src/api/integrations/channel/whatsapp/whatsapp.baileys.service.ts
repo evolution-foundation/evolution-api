@@ -2807,10 +2807,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
       // Baileys uses only statusJidList to reach the sender's other devices.
       const ownJid = jidNormalizedUser(this.client.user?.id || this.instance.wuid);
-      const ownLid = jidNormalizedUser(this.client.user?.lid);
+      const ownLid = this.client.user?.lid && jidNormalizedUser(this.client.user.lid);
       if (jidList.length && (ownJid || ownLid)) {
         let included = false;
-        jidList = jidList.flatMap((jid: string) => {
+        jidList = jidList.flatMap((recipient: string) => {
+          const jid = /^\d+$/.test(recipient) ? `${recipient}@s.whatsapp.net` : recipient;
           const normalized = jidNormalizedUser(jid);
           if (!normalized || (normalized !== ownJid && normalized !== ownLid)) return [jid];
           if (included) return [];
@@ -2848,7 +2849,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (batches.length === 0) return firstMessage;
 
-      await Promise.allSettled(
+      const results = await Promise.allSettled(
         batches.map(async (batch) => {
           const messageSent = await this.client.sendMessage(
             sender,
@@ -2864,6 +2865,9 @@ export class BaileysStartupService extends ChannelStartupService {
           return messageSent;
         }),
       );
+
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
 
       return firstMessage;
     }
