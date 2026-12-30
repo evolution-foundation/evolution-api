@@ -2629,6 +2629,7 @@ export class ChatwootService {
               chatwootMessageId: {
                 not: null,
               },
+              instanceId: waInstance?.instanceId,
             },
           });
 
