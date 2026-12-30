@@ -694,6 +694,53 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
+  describe('incoming message edit', () => {
+    const remoteJid = ['5511', '[EMAIL_REDACTED]'].join('');
+    const originalRow = {
+      id: 'row-edited',
+      key: { id: 'ORIG-1', remoteJid, fromMe: false },
+      message: { imageMessage: { mimetype: 'image/jpeg', caption: 'antes', mediaKey: 'a2V5' } },
+      status: 'DELIVERY_ACK',
+    };
+    const receiveEdit = async (editedMessage: unknown) => {
+      vi.spyOn(service, 'getMessage').mockResolvedValue(originalRow);
+      await socket.emitEvents({
+        'messages.upsert': {
+          type: 'notify',
+          messages: [
+            {
+              key: { id: 'EDIT-1', remoteJid, fromMe: false },
+              messageTimestamp: 1700000100,
+              message: { protocolMessage: { type: 14, key: originalRow.key, editedMessage } },
+            },
+          ],
+        },
+      });
+      await service.eventProcessingQueue;
+      return prismaRef.current.message.update.mock.calls.find(([args]: any) => args.where.id === originalRow.id)?.[0];
+    };
+
+    it.each([
+      ['no payload', null],
+      ['a payload with only metadata', { messageContextInfo: {} }],
+    ])('keeps the original content when the edit arrives with %s', async (_label, editedMessage) => {
+      const update = await receiveEdit(editedMessage);
+
+      expect(update.data).not.toHaveProperty('message');
+      expect(update.data).toEqual({ messageTimestamp: 1700000100, status: 'EDITED' });
+    });
+
+    it('stores the new content when the edit carries it', async () => {
+      const update = await receiveEdit({ conversation: 'depois' });
+
+      expect(update.data).toEqual({
+        message: { conversation: 'depois' },
+        messageTimestamp: 1700000100,
+        status: 'EDITED',
+      });
+    });
+  });
+
   it('emits an incoming text message with its conversation text and pushName', async () => {
     const key = { id: 'IN-1', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false };
     await socket.emitEvents({
