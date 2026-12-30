@@ -38,6 +38,10 @@ interface HandlerAccess {
   updateChatUnreadMessages: Mock;
   updateMessagesReadedByTimestamp: Mock;
   getBase64FromMediaMessage: Mock<() => Promise<Downloaded | null>>;
+  prismaRepository: { media: { create: Mock } };
+  whatsappNumber: Mock;
+  sendMessage: Mock<() => Promise<WAMessage>>;
+  sendMessageWithTyping: (number: string, message: Record<string, unknown>) => Promise<Payload>;
   messageHandle: {
     'messages.upsert': (
       payload: { messages: WAMessage[]; type: 'notify' },
@@ -138,8 +142,10 @@ function handlerService(s3Config: S3Config = { ENABLE: true, SAVE_VIDEO: true },
   return internal;
 }
 
-const upsertWebhooks = (internal: HandlerAccess) =>
-  internal.sendDataWebhook.mock.calls.filter(([event]) => event === Events.MESSAGES_UPSERT).map(([, data]) => data);
+const webhooksOf = (internal: HandlerAccess, name: Events) =>
+  internal.sendDataWebhook.mock.calls.filter(([event]) => event === name).map(([, data]) => data);
+
+const upsertWebhooks = (internal: HandlerAccess) => webhooksOf(internal, Events.MESSAGES_UPSERT);
 
 beforeEach(() => {
   s3.uploadFile.mockClear();
@@ -369,5 +375,60 @@ describe('messages.upsert with S3 enabled', () => {
 
     expect(s3.uploadFile).not.toHaveBeenCalled();
     expect(upsertWebhooks(internal).map((webhook) => webhook.key.id)).toEqual(['VIDEO-1', 'TEXT-2']);
+  });
+});
+
+describe('sendMessageWithTyping with S3 enabled', () => {
+  const sentImage: WAMessage = {
+    key: { id: 'OUT-IMAGE-1', remoteJid, fromMe: true },
+    messageTimestamp: 1_700_000_002,
+    message: { imageMessage: { url: 'https://mmg.whatsapp.net/i', mediaKey: Buffer.alloc(32), mimetype: 'image/png' } },
+  };
+
+  const sentVideo: WAMessage = {
+    key: { id: 'OUT-VIDEO-1', remoteJid, fromMe: true },
+    messageTimestamp: 1_700_000_003,
+    message: { videoMessage: { url: 'https://mmg.whatsapp.net/v', mediaKey: Buffer.alloc(32), mimetype: 'video/mp4' } },
+  };
+
+  const send = (internal: HandlerAccess, sent: WAMessage) => {
+    internal.whatsappNumber = vi.fn(async () => [{ exists: true, jid: remoteJid }]);
+    internal.sendMessage = vi.fn(async () => sent);
+    return internal.sendMessageWithTyping(remoteJid, { image: Buffer.from('png') });
+  };
+
+  it('returns the sent message and emits SEND_MESSAGE when the media cannot be downloaded', async () => {
+    const internal = handlerService({ ENABLE: true, SAVE_VIDEO: true }, true);
+    internal.getBase64FromMediaMessage.mockResolvedValueOnce(null);
+
+    const result = await send(internal, sentImage);
+
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect(result?.key.id).toBe('OUT-IMAGE-1');
+    expect(webhooksOf(internal, Events.SEND_MESSAGE).map((webhook) => webhook.key.id)).toEqual(['OUT-IMAGE-1']);
+  });
+
+  it('returns the sent message and emits SEND_MESSAGE when a video is skipped', async () => {
+    const internal = handlerService({ ENABLE: true, SAVE_VIDEO: false }, true);
+
+    const result = await send(internal, sentVideo);
+
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect(result?.key.id).toBe('OUT-VIDEO-1');
+    expect(webhooksOf(internal, Events.SEND_MESSAGE).map((webhook) => webhook.key.id)).toEqual(['OUT-VIDEO-1']);
+  });
+
+  it('sends the mediaUrl in the SEND_MESSAGE webhook and links the media to the stored message', async () => {
+    const internal = handlerService({ ENABLE: true, SAVE_VIDEO: true }, true);
+    internal.getBase64FromMediaMessage.mockResolvedValueOnce(downloaded('OUT-IMAGE-1.png'));
+
+    const result = await send(internal, sentImage);
+
+    const [webhook] = webhooksOf(internal, Events.SEND_MESSAGE);
+    expect(webhook.message.mediaUrl).toBe('https://s3.example/bucket/object');
+    expect(result?.message.mediaUrl).toBe('https://s3.example/bucket/object');
+    expect(internal.prismaRepository.media.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ messageId: 'db-msg' }),
+    });
   });
 });
