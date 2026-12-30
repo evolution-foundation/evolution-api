@@ -1816,7 +1816,7 @@ export class BaileysStartupService extends ChannelStartupService {
           }
 
           if (isMedia && this.configService.get<S3>('S3').ENABLE) {
-            await this.uploadReceivedMediaToS3({ ...received, message: content }, messageRaw, storedMessageId);
+            await this.uploadMediaToS3({ ...received, message: content }, messageRaw, storedMessageId);
           }
 
           if (this.localWebhook.enabled) {
@@ -3001,8 +3001,6 @@ export class BaileysStartupService extends ChannelStartupService {
         messageSent?.message?.ptvMessage ||
         messageSent?.message?.audioMessage;
 
-      const isVideo = messageSent?.message?.videoMessage;
-
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled && !isIntegration) {
         this.chatwootService.eventWhatsapp(
           Events.SEND_MESSAGE,
@@ -3027,58 +3025,7 @@ export class BaileysStartupService extends ChannelStartupService {
         const msg = await this.prismaRepository.message.create({ data: messageRaw });
 
         if (isMedia && this.configService.get<S3>('S3').ENABLE) {
-          try {
-            if (isVideo && !this.configService.get<S3>('S3').SAVE_VIDEO) {
-              throw new Error('Video upload is disabled.');
-            }
-
-            const message: any = messageRaw;
-
-            // Verificação adicional para garantir que há conteúdo de mídia real
-            const hasRealMedia = this.hasValidMediaContent(message);
-
-            if (!hasRealMedia) {
-              this.logger.warn('Message detected as media but contains no valid media content');
-            } else {
-              const media = await this.getBase64FromMediaMessage({ message }, true);
-
-              if (!media) {
-                this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
-              } else {
-                const { buffer, mediaType, fileName, size } = media;
-
-                const mimetype = mimeTypes.lookup(fileName).toString();
-
-                const fullName = join(
-                  `${this.instance.id}`,
-                  messageRaw.key.remoteJid,
-                  `${messageRaw.key.id}`,
-                  mediaType,
-                  fileName,
-                );
-
-                await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
-
-                await this.prismaRepository.media.create({
-                  data: {
-                    messageId: msg.id,
-                    instanceId: this.instanceId,
-                    type: mediaType,
-                    fileName: fullName,
-                    mimetype,
-                  },
-                });
-
-                const mediaUrl = await s3Service.getObjectUrl(fullName);
-
-                messageRaw.message.mediaUrl = mediaUrl;
-
-                await this.prismaRepository.message.update({ where: { id: msg.id }, data: messageRaw });
-              }
-            }
-          } catch (error) {
-            this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
-          }
+          await this.uploadMediaToS3(messageSent, messageRaw, msg.id);
         }
       }
 
@@ -4889,7 +4836,7 @@ export class BaileysStartupService extends ChannelStartupService {
     return map[mediaType] || null;
   }
 
-  private async uploadReceivedMediaToS3(
+  private async uploadMediaToS3(
     message: WAMessage,
     messageRaw: MediaMessagePayload,
     storedMessageId?: string,
