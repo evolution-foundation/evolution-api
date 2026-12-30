@@ -2636,9 +2636,23 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async generateLinkPreview(text: string): Promise<WAUrlInfo | false> {
+  private async generateLinkPreview(text: string, card?: LinkPreviewCard): Promise<WAUrlInfo | false> {
     const url = text.match(/https?:\/\/[^\s]+/)?.[0].replace(/[.,);\]]+$/u, '');
     if (!url) return false;
+
+    if (card) {
+      const picture = card.thumbnailBase64
+        ? Buffer.from(card.thumbnailBase64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+        : card.thumbnailUrl;
+
+      return {
+        'canonical-url': card.canonicalUrl || url,
+        'matched-text': url,
+        title: card.title,
+        description: card.description,
+        ...(await this.linkPreviewThumbnail(picture)),
+      };
+    }
 
     try {
       const page = (await getLinkPreview(url, {
@@ -2663,14 +2677,19 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private async linkPreviewThumbnail(
-    image?: string,
+    image?: string | Buffer,
   ): Promise<Pick<WAUrlInfo, 'jpegThumbnail' | 'highQualityThumbnail'>> {
-    if (!image) return {};
+    if (!image?.length) return {};
 
     try {
-      const response = await axios.get(image, { responseType: 'arraybuffer', timeout: 3000, ...publicHttpAgents() });
+      const picture =
+        typeof image === 'string'
+          ? Buffer.from(
+              (await axios.get(image, { responseType: 'arraybuffer', timeout: 3000, ...publicHttpAgents() })).data,
+            )
+          : image;
       const { imageMessage } = await prepareWAMessageMedia(
-        { image: Buffer.from(response.data) },
+        { image: picture },
         { upload: this.client.waUploadToServer, mediaTypeOverride: 'thumbnail-link' },
       );
       return {
@@ -2681,51 +2700,6 @@ export class BaileysStartupService extends ChannelStartupService {
       this.logger.warn(`Link preview sent without thumbnail: ${error}`);
       return {};
     }
-  }
-
-  /**
-   * Builds the link preview from a card given in the request (title, description and picture) instead of from the
-   * page of the link. Baileys uses an object in `linkPreview` as the preview info of the message.
-   */
-  private async buildCustomLinkPreview(card: LinkPreviewCard, text: string) {
-    const url = text.match(/https?:\/\/[^\s]+/)?.[0]?.replace(/[.,);\]]+$/u, '');
-    if (!url) return undefined;
-
-    const info: any = {
-      'canonical-url': card.canonicalUrl || url,
-      'matched-text': url,
-      title: card.title,
-      description: card.description,
-    };
-
-    try {
-      let image: Buffer | undefined;
-      if (card.thumbnailBase64) {
-        image = Buffer.from(card.thumbnailBase64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-      } else if (card.thumbnailUrl) {
-        const response = await axios.get(card.thumbnailUrl, {
-          responseType: 'arraybuffer',
-          timeout: 10000,
-          maxContentLength: 5 * 1024 * 1024,
-        });
-        image = Buffer.from(response.data);
-      }
-
-      if (image?.length) {
-        // Same upload Baileys does for the preview it builds itself: a high quality thumbnail of the link
-        const { imageMessage } = await prepareWAMessageMedia({ image }, {
-          upload: this.client.waUploadToServer,
-          mediaTypeOverride: 'thumbnail-link',
-        } as any);
-        info.jpegThumbnail = imageMessage?.jpegThumbnail ? Buffer.from(imageMessage.jpegThumbnail) : undefined;
-        info.highQualityThumbnail = imageMessage || undefined;
-      }
-    } catch (error) {
-      // The card is still sent, just without its picture
-      this.logger.error(`Error preparing the link preview picture: ${error}`);
-    }
-
-    return info;
   }
 
   private async sendMessage(
@@ -2949,15 +2923,9 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      const customCard =
-        options?.linkPreview && typeof options.linkPreview === 'object' ? options.linkPreview : undefined;
-
-      let linkPreview: any = false;
-      if (customCard && (message as any)?.conversation) {
-        linkPreview = (await this.buildCustomLinkPreview(customCard, (message as any).conversation)) ?? false;
-      } else if (options?.linkPreview !== false && (message as any)?.conversation) {
-        linkPreview = await this.generateLinkPreview((message as any).conversation);
-      }
+      const text = (message as any)?.conversation;
+      const card = options?.linkPreview && typeof options.linkPreview === 'object' ? options.linkPreview : undefined;
+      const linkPreview = text && options?.linkPreview !== false ? await this.generateLinkPreview(text, card) : false;
 
       let quoted: WAMessage;
 
