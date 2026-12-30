@@ -33,7 +33,9 @@ async function startListener() {
   const server = createServer((socket) => {
     connections += 1;
     sockets.add(socket);
-    socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/pdf\r\nContent-Length: 6\r\n\r\nsecret');
+    socket.end(
+      'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/pdf\r\nContent-Length: 6\r\n\r\nsecret',
+    );
   });
   server.listen(0, '127.0.0.1');
   cleanups.push(async () => {
@@ -109,6 +111,44 @@ describe('Baileys media downloads', () => {
       }),
     ).rejects.toThrow(/private or internal/);
     expect(listener.connections()).toBe(0);
+  });
+});
+
+describe('document mimetype', () => {
+  const send = async (file: Record<string, string>) => {
+    const { message } = await fakeService().prepareMediaMessage({
+      mediatype: 'document',
+      media: Buffer.from('OFXHEADER:100').toString('base64'),
+      ...file,
+    });
+    return message.documentMessage.mimetype;
+  };
+
+  it('keeps the given mimetype when the extension is not in the mime database', async () => {
+    expect(await send({ fileName: 'statement.ofx', mimetype: 'application/x-ofx' })).toBe('application/x-ofx');
+  });
+
+  it('falls back to application/octet-stream when nothing tells the type', async () => {
+    expect(await send({ fileName: 'statement.ofx' })).toBe('application/octet-stream');
+  });
+
+  it('sends a base64 document without a file name', async () => {
+    expect(await send({})).toBe('application/octet-stream');
+    expect(await send({ mimetype: 'application/x-ofx' })).toBe('application/x-ofx');
+  });
+
+  it('keeps the type Baileys prepared for an audio without a file name', async () => {
+    const { message } = await fakeService().prepareMediaMessage({
+      mediatype: 'audio',
+      media: Buffer.from('audio').toString('base64'),
+    });
+
+    expect(message.audioMessage.mimetype).toMatch(/^audio\//);
+  });
+
+  it('still takes the type of a known extension from the file name', async () => {
+    expect(await send({ fileName: 'report.pdf', mimetype: 'application/x-other' })).toBe('application/pdf');
+    expect(await send({ fileName: 'clip.mp4' })).toBe('video/mp4');
   });
 });
 
