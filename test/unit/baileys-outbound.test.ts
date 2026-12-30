@@ -213,6 +213,15 @@ describe('link preview', () => {
     expect(options?.fetchOpts).toMatchObject({ timeout: 3000, headers: { 'user-agent': sent } });
   });
 
+  it('caps the page picture at 5 MB', async () => {
+    vi.mocked(getUrlInfo).mockResolvedValueOnce(preview);
+
+    await sendText();
+
+    const [, options] = vi.mocked(getUrlInfo).mock.calls[0];
+    expect(options?.fetchOpts?.maxContentLength).toBe(5 * 1024 * 1024);
+  });
+
   it('sends the text without a preview when the page has none', async () => {
     vi.mocked(getUrlInfo).mockResolvedValueOnce(undefined);
 
