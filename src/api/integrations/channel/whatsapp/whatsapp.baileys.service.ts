@@ -773,6 +773,11 @@ export class BaileysStartupService extends ChannelStartupService {
       return undefined;
     }
 
+    if (await this.isMessageDeleted(stored)) {
+      this.logger.verbose(`Message ${key.id} was deleted for everyone, not resending it`);
+      return undefined;
+    }
+
     const messageSecret = stored.message.messageContextInfo?.messageSecret as unknown;
     if (typeof messageSecret !== 'string') {
       return stored.message;
@@ -782,6 +787,25 @@ export class BaileysStartupService extends ChannelStartupService {
       ...stored.message,
       messageContextInfo: { ...stored.message.messageContextInfo, messageSecret: Buffer.from(messageSecret, 'base64') },
     };
+  }
+
+  /** A later EDITED or ack write can overwrite the row mark, so the DELETED MessageUpdate is checked too. */
+  private async isMessageDeleted(stored: any): Promise<boolean> {
+    if (stored.status === 'DELETED' || stored.key?.deleted === true) {
+      return true;
+    }
+
+    try {
+      const deletion = await this.prismaRepository.messageUpdate.findFirst({
+        where: { messageId: stored.id, instanceId: this.instanceId, status: 'DELETED' },
+        select: { id: true },
+      });
+
+      return !!deletion;
+    } catch (error) {
+      this.logger.warn(`Failed to check whether message ${stored.id} was deleted: ${error?.message ?? error}`);
+      return true;
+    }
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {
@@ -2081,8 +2105,21 @@ export class BaileysStartupService extends ChannelStartupService {
           if (update.message === null && update.status === undefined) {
             this.sendDataWebhook(Events.MESSAGES_DELETE, { ...key, status: 'DELETED' });
 
+            if (findMessage?.id) {
+              try {
+                await this.prismaRepository.message.update({
+                  where: { id: findMessage.id },
+                  data: { status: 'DELETED' },
+                });
+              } catch (error) {
+                this.logger.warn(
+                  `Failed to mark revoked message ${findMessage.id} as deleted: ${error?.message ?? error}`,
+                );
+              }
+            }
+
             if (this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE)
-              await this.prismaRepository.messageUpdate.create({ data: message });
+              await this.prismaRepository.messageUpdate.create({ data: { ...message, status: 'DELETED' } });
 
             if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
               this.chatwootService.eventWhatsapp(
@@ -4821,7 +4858,7 @@ export class BaileysStartupService extends ChannelStartupService {
         if (messageId) {
           const isLogicalDeleted = configService.get<Database>('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE;
           let message = await this.prismaRepository.message.findFirst({
-            where: { key: { path: jsonPath('id'), equals: messageId } },
+            where: { instanceId: this.instanceId, key: { path: jsonPath('id'), equals: messageId } },
           });
           if (isLogicalDeleted) {
             if (!message) return response;
