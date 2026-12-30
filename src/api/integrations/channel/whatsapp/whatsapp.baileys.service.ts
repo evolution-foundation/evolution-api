@@ -94,7 +94,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
-import { publicHttpAgents, resolvePublicHost } from '@utils/outboundAddress';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -113,10 +113,12 @@ import makeWASocket, {
   ConnectionState,
   Contact,
   decryptPollVote,
+  DEFAULT_CONNECTION_CONFIG,
   delay,
   DisconnectReason,
   downloadContentFromMessage,
   downloadMediaMessage,
+  generateLinkPreviewIfRequired,
   generateMessageIDV2,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
@@ -124,6 +126,7 @@ import makeWASocket, {
   GetCatalogOptions,
   getContentType,
   getDevice,
+  getUrlInfo,
   GroupMetadata,
   isJidBroadcast,
   isJidGroup,
@@ -146,6 +149,7 @@ import makeWASocket, {
   WAMessageKey,
   WAPresence,
   WASocket,
+  WAUrlInfo,
 } from 'baileys';
 import { Label } from 'baileys/lib/Types/Label';
 import { LabelAssociation } from 'baileys/lib/Types/LabelAssociation';
@@ -155,7 +159,6 @@ import { createCipheriv, createHash, createHmac, randomBytes } from 'crypto';
 import EventEmitter2 from 'eventemitter2';
 import ffmpeg from 'fluent-ffmpeg';
 import FormData from 'form-data';
-import { getLinkPreview } from 'link-preview-js';
 import Long from 'long';
 import mimeTypes from 'mime-types';
 import NodeCache from 'node-cache';
@@ -2634,45 +2637,20 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async generateLinkPreview(text: string) {
-    try {
-      const linkRegex = /https?:\/\/[^\s]+/;
-      const match = text.match(linkRegex);
-
-      if (!match) return undefined;
-
-      // Trim common trailing punctuation that may follow URLs in natural text
-      const url = match[0].replace(/[.,);\]]+$/u, '');
-      if (!url) return undefined;
-
-      const previewData = (await getLinkPreview(url, {
-        imagesPropertyType: 'og', // fetches only open-graph images
-        resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
-        headers: {
-          'user-agent': 'googlebot', // fetches with googlebot to prevent login pages
-        },
-      })) as any;
-
-      if (!previewData || !previewData.title) return undefined;
-
-      const image = previewData.images && previewData.images.length > 0 ? previewData.images[0] : undefined;
-
-      return {
-        externalAdReply: {
-          title: previewData.title,
-          body: previewData.description,
-          mediaType: 2, // 2 for video/image preview, though usually 1 is for thumbnail
-          thumbnailUrl: image,
-          sourceUrl: url,
-          mediaUrl: url,
-          renderLargerThumbnail: true,
-          // showAdAttribution: true // Removed to prevent "Sent via ad" label
-        },
-      };
-    } catch (error) {
-      this.logger.error(`Error generating link preview: ${error}`);
-      return undefined;
-    }
+  private async generateLinkPreview(text: string): Promise<WAUrlInfo | false> {
+    const userAgent = this.configService.get<Baileys>('BAILEYS')?.LINK_PREVIEW_USER_AGENT || 'googlebot';
+    const preview = await generateLinkPreviewIfRequired(
+      text,
+      (url) =>
+        getUrlInfo(url, {
+          thumbnailWidth: DEFAULT_CONNECTION_CONFIG.linkPreviewImageThumbnailWidth,
+          fetchOpts: { timeout: 3000, headers: { 'user-agent': userAgent } },
+          uploadImage: this.client.waUploadToServer,
+          logger: this.client.logger,
+        }),
+      this.client.logger,
+    );
+    return preview ?? false;
   }
 
   private async sendMessage(
@@ -2896,12 +2874,10 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      const linkPreview = options?.linkPreview === false ? false : undefined;
-
-      let previewContext: any = undefined;
-      if (linkPreview !== false && (message as any)?.conversation) {
-        previewContext = await this.generateLinkPreview((message as any).conversation);
-      }
+      const linkPreview =
+        options?.linkPreview !== false && (message as any)?.conversation
+          ? await this.generateLinkPreview((message as any).conversation)
+          : false;
 
       let quoted: WAMessage;
 
@@ -2955,7 +2931,7 @@ export class BaileysStartupService extends ChannelStartupService {
           quoted,
           options?.messageId ?? null,
           group?.ephemeralDuration,
-          previewContext,
+          undefined,
           additionalNodes,
           // group?.participants,
         );
@@ -2970,7 +2946,6 @@ export class BaileysStartupService extends ChannelStartupService {
             unsigned: false,
           },
           disappearingMode: { initiator: 0 },
-          ...previewContext,
         };
         messageSent = await this.sendMessage(
           sender,

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { CacheConf, ConfigService, HttpServer } from '@config/env.config';
+import { Baileys, CacheConf, ConfigService, HttpServer } from '@config/env.config';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -48,5 +48,19 @@ describe('SERVER.KEEPALIVE_TIMEOUT', () => {
       vi.stubEnv('SERVER_KEEPALIVE_TIMEOUT', value);
       expect(keepAlive()).toBe(95000);
     }
+  });
+});
+
+describe('BAILEYS.LINK_PREVIEW_USER_AGENT', () => {
+  const userAgent = () => new ConfigService().get<Baileys>('BAILEYS').LINK_PREVIEW_USER_AGENT;
+
+  it('defaults to googlebot', () => {
+    vi.stubEnv('CONFIG_BAILEYS_LINK_PREVIEW_USER_AGENT', undefined);
+    expect(userAgent()).toBe('googlebot');
+  });
+
+  it('reads CONFIG_BAILEYS_LINK_PREVIEW_USER_AGENT', () => {
+    vi.stubEnv('CONFIG_BAILEYS_LINK_PREVIEW_USER_AGENT', 'WhatsApp/2.23.20.0');
+    expect(userAgent()).toBe('WhatsApp/2.23.20.0');
   });
 });
