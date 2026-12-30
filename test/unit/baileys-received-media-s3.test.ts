@@ -22,7 +22,7 @@ type Payload = { key: { id?: string | null }; message: Record<string, unknown> }
 type Downloaded = { buffer: Buffer; mediaType: string; fileName: string; size: { fileLength: { low: number } } };
 
 interface UploadAccess {
-  uploadReceivedMediaToS3: (message: WAMessage, messageRaw: Payload, storedMessageId?: string) => Promise<void>;
+  uploadMediaToS3: (message: WAMessage, messageRaw: Payload, storedMessageId?: string) => Promise<void>;
   getBase64FromMediaMessage: Mock<() => Promise<Downloaded | null>>;
   logger: { error: Mock };
   prismaRepository: { media: { create: Mock }; message: { update: Mock } };
@@ -38,6 +38,10 @@ interface HandlerAccess {
   updateChatUnreadMessages: Mock;
   updateMessagesReadedByTimestamp: Mock;
   getBase64FromMediaMessage: Mock<() => Promise<Downloaded | null>>;
+  prismaRepository: { media: { create: Mock } };
+  whatsappNumber: Mock;
+  sendMessage: Mock<() => Promise<WAMessage>>;
+  sendMessageWithTyping: (number: string, message: Record<string, unknown>) => Promise<Payload>;
   messageHandle: {
     'messages.upsert': (
       payload: { messages: WAMessage[]; type: 'notify' },
@@ -138,8 +142,10 @@ function handlerService(s3Config: S3Config = { ENABLE: true, SAVE_VIDEO: true },
   return internal;
 }
 
-const upsertWebhooks = (internal: HandlerAccess) =>
-  internal.sendDataWebhook.mock.calls.filter(([event]) => event === Events.MESSAGES_UPSERT).map(([, data]) => data);
+const webhooksOf = (internal: HandlerAccess, name: Events) =>
+  internal.sendDataWebhook.mock.calls.filter(([event]) => event === name).map(([, data]) => data);
+
+const upsertWebhooks = (internal: HandlerAccess) => webhooksOf(internal, Events.MESSAGES_UPSERT);
 
 beforeEach(() => {
   s3.uploadFile.mockClear();
@@ -151,12 +157,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
+describe('BaileysStartupService.uploadMediaToS3', () => {
   it('sends the mediaUrl in the webhook payload when the message is not stored', async () => {
     const service = fakeService();
     const messageRaw = raw(audio);
 
-    await service.uploadReceivedMediaToS3(audio, messageRaw);
+    await service.uploadMediaToS3(audio, messageRaw);
 
     expect(s3.uploadFile).toHaveBeenCalledOnce();
     expect(messageRaw.message.mediaUrl).toBe('https://s3.example/bucket/object');
@@ -168,7 +174,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const service = fakeService();
     const messageRaw = raw(audio);
 
-    await service.uploadReceivedMediaToS3(audio, messageRaw, 'message-id');
+    await service.uploadMediaToS3(audio, messageRaw, 'message-id');
 
     expect(service.prismaRepository.media.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ messageId: 'message-id', instanceId: 'instance-id', type: 'audio' }),
@@ -185,7 +191,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const service = fakeService();
     service.getBase64FromMediaMessage.mockResolvedValueOnce(downloaded('../../../../other/file.pdf'));
 
-    await service.uploadReceivedMediaToS3(audio, raw(audio));
+    await service.uploadMediaToS3(audio, raw(audio));
 
     expect(s3.uploadFile.mock.calls[0][0]).toBe(
       ['instance-id', remoteJid, 'AUDIO-1', 'audio', '.._.._.._.._other_file.pdf'].join('/'),
@@ -197,7 +203,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const message: WAMessage = { ...audio, key: { ...audio.key, id: '..' } };
     service.getBase64FromMediaMessage.mockResolvedValueOnce(downloaded('..'));
 
-    await service.uploadReceivedMediaToS3(message, raw(message));
+    await service.uploadMediaToS3(message, raw(message));
 
     expect(s3.uploadFile.mock.calls[0][0]).toBe(['instance-id', remoteJid, '_', 'audio', '_'].join('/'));
   });
@@ -206,9 +212,9 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     vi.useFakeTimers();
     const service = fakeService();
 
-    await service.uploadReceivedMediaToS3(audio, raw(audio));
+    await service.uploadMediaToS3(audio, raw(audio));
     vi.advanceTimersByTime(1_000);
-    await service.uploadReceivedMediaToS3(audio, raw(audio));
+    await service.uploadMediaToS3(audio, raw(audio));
 
     expect(s3.uploadFile.mock.calls[0][0]).toBe(s3.uploadFile.mock.calls[1][0]);
   });
@@ -218,7 +224,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const messageRaw = raw(audio);
     s3.uploadFile.mockResolvedValueOnce(new Error('bucket down'));
 
-    await service.uploadReceivedMediaToS3(audio, messageRaw, 'message-id');
+    await service.uploadMediaToS3(audio, messageRaw, 'message-id');
 
     expect(s3.getObjectUrl).not.toHaveBeenCalled();
     expect(service.prismaRepository.media.create).not.toHaveBeenCalled();
@@ -231,7 +237,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const messageRaw = raw(audio);
     s3.getObjectUrl.mockRejectedValueOnce(new Error('cannot sign'));
 
-    await service.uploadReceivedMediaToS3(audio, messageRaw, 'message-id');
+    await service.uploadMediaToS3(audio, messageRaw, 'message-id');
 
     expect(service.prismaRepository.media.create).toHaveBeenCalledOnce();
     expect(messageRaw.message).not.toHaveProperty('mediaUrl');
@@ -242,7 +248,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const messageRaw = raw(audio);
     service.prismaRepository.media.create.mockRejectedValueOnce(new Error('db down'));
 
-    await service.uploadReceivedMediaToS3(audio, messageRaw, 'message-id');
+    await service.uploadMediaToS3(audio, messageRaw, 'message-id');
 
     expect(service.prismaRepository.message.update).not.toHaveBeenCalled();
     expect(messageRaw.message).not.toHaveProperty('mediaUrl');
@@ -254,7 +260,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const messageRaw = raw(audio);
     s3.uploadFile.mockReturnValueOnce(new Promise(() => undefined));
 
-    const pending = service.uploadReceivedMediaToS3(audio, messageRaw);
+    const pending = service.uploadMediaToS3(audio, messageRaw);
     await vi.advanceTimersByTimeAsync(60_000);
 
     await expect(pending).resolves.toBeUndefined();
@@ -269,7 +275,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     let finishUpload: (value: unknown) => void = () => undefined;
     s3.uploadFile.mockReturnValueOnce(new Promise((resolve) => (finishUpload = resolve)));
 
-    const pending = service.uploadReceivedMediaToS3(audio, messageRaw, 'message-id');
+    const pending = service.uploadMediaToS3(audio, messageRaw, 'message-id');
     await vi.advanceTimersByTimeAsync(60_000);
     await pending;
     messageRaw.message.base64 = 'webhook-only';
@@ -287,7 +293,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     let failUpload: (error: Error) => void = () => undefined;
     s3.uploadFile.mockReturnValueOnce(new Promise((_, reject) => (failUpload = reject)));
 
-    const pending = service.uploadReceivedMediaToS3(audio, raw(audio), 'message-id');
+    const pending = service.uploadMediaToS3(audio, raw(audio), 'message-id');
     await vi.advanceTimersByTimeAsync(60_000);
     await pending;
     failUpload(new Error('bucket down'));
@@ -301,7 +307,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const service = fakeService({ ENABLE: true, SAVE_VIDEO: false });
     const messageRaw = raw(video);
 
-    await expect(service.uploadReceivedMediaToS3(video, messageRaw)).resolves.toBeUndefined();
+    await expect(service.uploadMediaToS3(video, messageRaw)).resolves.toBeUndefined();
 
     expect(service.getBase64FromMediaMessage).not.toHaveBeenCalled();
     expect(s3.uploadFile).not.toHaveBeenCalled();
@@ -312,7 +318,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const service = fakeService();
     service.getBase64FromMediaMessage.mockResolvedValueOnce(null);
 
-    await expect(service.uploadReceivedMediaToS3(audio, raw(audio))).resolves.toBeUndefined();
+    await expect(service.uploadMediaToS3(audio, raw(audio))).resolves.toBeUndefined();
 
     expect(s3.uploadFile).not.toHaveBeenCalled();
   });
@@ -321,7 +327,7 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const service = fakeService();
     s3.uploadFile.mockRejectedValueOnce(new Error('bucket down'));
 
-    await expect(service.uploadReceivedMediaToS3(audio, raw(audio), 'message-id')).resolves.toBeUndefined();
+    await expect(service.uploadMediaToS3(audio, raw(audio), 'message-id')).resolves.toBeUndefined();
 
     expect(service.logger.error).toHaveBeenCalled();
     expect(service.prismaRepository.media.create).not.toHaveBeenCalled();
@@ -369,5 +375,60 @@ describe('messages.upsert with S3 enabled', () => {
 
     expect(s3.uploadFile).not.toHaveBeenCalled();
     expect(upsertWebhooks(internal).map((webhook) => webhook.key.id)).toEqual(['VIDEO-1', 'TEXT-2']);
+  });
+});
+
+describe('sendMessageWithTyping with S3 enabled', () => {
+  const sentImage: WAMessage = {
+    key: { id: 'OUT-IMAGE-1', remoteJid, fromMe: true },
+    messageTimestamp: 1_700_000_002,
+    message: { imageMessage: { url: 'https://mmg.whatsapp.net/i', mediaKey: Buffer.alloc(32), mimetype: 'image/png' } },
+  };
+
+  const sentVideo: WAMessage = {
+    key: { id: 'OUT-VIDEO-1', remoteJid, fromMe: true },
+    messageTimestamp: 1_700_000_003,
+    message: { videoMessage: { url: 'https://mmg.whatsapp.net/v', mediaKey: Buffer.alloc(32), mimetype: 'video/mp4' } },
+  };
+
+  const send = (internal: HandlerAccess, sent: WAMessage) => {
+    internal.whatsappNumber = vi.fn(async () => [{ exists: true, jid: remoteJid }]);
+    internal.sendMessage = vi.fn(async () => sent);
+    return internal.sendMessageWithTyping(remoteJid, { image: Buffer.from('png') });
+  };
+
+  it('returns the sent message and emits SEND_MESSAGE when the media cannot be downloaded', async () => {
+    const internal = handlerService({ ENABLE: true, SAVE_VIDEO: true }, true);
+    internal.getBase64FromMediaMessage.mockResolvedValueOnce(null);
+
+    const result = await send(internal, sentImage);
+
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect(result?.key.id).toBe('OUT-IMAGE-1');
+    expect(webhooksOf(internal, Events.SEND_MESSAGE).map((webhook) => webhook.key.id)).toEqual(['OUT-IMAGE-1']);
+  });
+
+  it('returns the sent message and emits SEND_MESSAGE when a video is skipped', async () => {
+    const internal = handlerService({ ENABLE: true, SAVE_VIDEO: false }, true);
+
+    const result = await send(internal, sentVideo);
+
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect(result?.key.id).toBe('OUT-VIDEO-1');
+    expect(webhooksOf(internal, Events.SEND_MESSAGE).map((webhook) => webhook.key.id)).toEqual(['OUT-VIDEO-1']);
+  });
+
+  it('sends the mediaUrl in the SEND_MESSAGE webhook and links the media to the stored message', async () => {
+    const internal = handlerService({ ENABLE: true, SAVE_VIDEO: true }, true);
+    internal.getBase64FromMediaMessage.mockResolvedValueOnce(downloaded('OUT-IMAGE-1.png'));
+
+    const result = await send(internal, sentImage);
+
+    const [webhook] = webhooksOf(internal, Events.SEND_MESSAGE);
+    expect(webhook.message.mediaUrl).toBe('https://s3.example/bucket/object');
+    expect(result?.message.mediaUrl).toBe('https://s3.example/bucket/object');
+    expect(internal.prismaRepository.media.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ messageId: 'db-msg' }),
+    });
   });
 });
