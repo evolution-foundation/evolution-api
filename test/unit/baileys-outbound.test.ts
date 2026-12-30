@@ -3,20 +3,15 @@ import { type AddressInfo, createServer, type Socket } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const linkPreviewOptions = vi.hoisted(() => [] as any[]);
-
-vi.mock('link-preview-js', () => ({
-  getLinkPreview: async (_url: string, options: unknown) => {
-    linkPreviewOptions.push(options);
-    return undefined;
-  },
-}));
+vi.mock('link-preview-js', () => ({ getLinkPreview: vi.fn(async () => undefined) }));
 
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
 
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
 import { configService } from '@config/env.config';
-import { prepareWAMessageMedia } from 'baileys';
+import { generateWAMessageContent, prepareWAMessageMedia } from 'baileys';
+import { getLinkPreview } from 'link-preview-js';
+import sharp from 'sharp';
 
 let cleanups: Array<() => unknown> = [];
 
@@ -24,7 +19,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups = [];
-  linkPreviewOptions.length = 0;
+  vi.mocked(getLinkPreview).mockReset();
 });
 
 async function startListener() {
@@ -33,7 +28,9 @@ async function startListener() {
   const server = createServer((socket) => {
     connections += 1;
     sockets.add(socket);
-    socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/pdf\r\nContent-Length: 6\r\n\r\nsecret');
+    socket.end(
+      'HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/pdf\r\nContent-Length: 6\r\n\r\nsecret',
+    );
   });
   server.listen(0, '127.0.0.1');
   cleanups.push(async () => {
@@ -51,14 +48,16 @@ function allowPrivateNetwork() {
   );
 }
 
-async function startMediaServer(size = 4096) {
+async function startMediaServer(size = 4096, body = Buffer.alloc(size, 1)) {
   let delivered = 0;
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('error', () => socket.destroy());
-    socket.write(`HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: ${size}\r\n\r\n`);
-    socket.end(Buffer.alloc(size, 1), () => (delivered += 1));
+    socket.write(
+      `HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: ${body.length}\r\n\r\n`,
+    );
+    socket.end(body, () => (delivered += 1));
   });
   server.listen(0, '127.0.0.1');
   cleanups.push(async () => {
@@ -151,13 +150,101 @@ describe('media downloaded before sending', () => {
 });
 
 describe('link preview', () => {
-  it('refuses hosts that point to the internal network', async () => {
+  const url = 'https://example.com/page';
+  const text = `see ${url}.`;
+  const page = { url, title: 'Example', description: 'Example page', images: [] as string[] };
+
+  async function sendText(data: Record<string, unknown> = {}) {
     const service = fakeService();
+    service.whatsappNumber = async () => [{ exists: true, jid: jid(1) }];
+    service.configService = { get: () => ({ ENABLED: false, SAVE_DATA: {} }) };
+    service.localWebhook = { enabled: false };
+    service.prepareMessage = (msg: unknown) => msg;
+    service.sendDataWebhook = vi.fn();
+    service.client.sendMessage = vi.fn(async () => ({ key: { fromMe: true } }));
 
-    await service.generateLinkPreview('see http://example.com/page');
+    await service.textMessage({ number: jid(1), text, ...data }, true);
+    return service.client.sendMessage.mock.calls[0][1];
+  }
 
-    const { resolveDNSHost } = linkPreviewOptions[0];
+  async function render(content: any) {
+    const getUrlInfo = vi.fn();
+    const message = await generateWAMessageContent(content, { upload: vi.fn(), getUrlInfo });
+    expect(getUrlInfo).not.toHaveBeenCalled();
+    return message.extendedTextMessage;
+  }
+
+  it('sends the page preview in the native format', async () => {
+    vi.mocked(getLinkPreview).mockResolvedValueOnce(page as any);
+
+    const content = await sendText();
+
+    expect(content.contextInfo?.externalAdReply).toBeUndefined();
+    expect(await render(content)).toMatchObject({
+      text,
+      matchedText: url,
+      title: 'Example',
+      description: 'Example page',
+    });
+  });
+
+  it('uses the page image as the preview thumbnail', async () => {
+    allowPrivateNetwork();
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#336699' } })
+      .png()
+      .toBuffer();
+    const media = await startMediaServer(0, png);
+    vi.mocked(getLinkPreview).mockResolvedValueOnce({ ...page, images: [media.url] } as any);
+
+    const content = await sendText();
+
+    expect(content.linkPreview.jpegThumbnail?.length).toBeGreaterThan(0);
+    expect(content.linkPreview.highQualityThumbnail?.directPath).toBe('/x');
+  });
+
+  it('does not download a preview image from an internal address', async () => {
+    const listener = await startListener();
+    vi.mocked(getLinkPreview).mockResolvedValueOnce({
+      ...page,
+      images: [`http://127.0.0.1:${listener.port}/x.png`],
+    } as any);
+
+    const content = await sendText();
+
+    expect(content.linkPreview).toMatchObject({ title: 'Example' });
+    expect(content.linkPreview.jpegThumbnail).toBeUndefined();
+    expect(listener.connections()).toBe(0);
+  });
+
+  it('refuses page hosts that point to the internal network', async () => {
+    await sendText();
+
+    const { resolveDNSHost } = vi.mocked(getLinkPreview).mock.calls[0][1] as any;
     await expect(resolveDNSHost('http://169.254.169.254/latest/meta-data/')).rejects.toMatchObject({ status: 400 });
     await expect(resolveDNSHost('http://localhost/')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('sends the text without a preview when the page has none', async () => {
+    const content = await sendText();
+
+    expect(content.linkPreview).toBe(false);
+    expect((await render(content)).title).toBeFalsy();
+  });
+
+  it('sends the text without a preview when the page fetch fails', async () => {
+    vi.mocked(getLinkPreview).mockRejectedValueOnce(new Error('HTTP 503 Service Unavailable'));
+
+    const content = await sendText();
+
+    expect(content.text).toBe(text);
+    expect(content.linkPreview).toBe(false);
+    expect((await render(content)).title).toBeFalsy();
+  });
+
+  it('does not fetch the page when the preview is disabled', async () => {
+    const content = await sendText({ linkPreview: false });
+
+    expect(getLinkPreview).not.toHaveBeenCalled();
+    expect(content.linkPreview).toBe(false);
   });
 });
