@@ -789,6 +789,33 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).toHaveBeenCalledTimes(1);
     });
 
+    it('waits up to 8 s for WhatsApp to remove the linked device before logging out an open connection', async () => {
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await vi.waitFor(() => expect(service.connectionStatus.state).toBe('open'));
+      let confirmRemoval!: () => void;
+      socket.query = vi.fn(
+        () => new Promise((resolve) => (confirmRemoval = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+
+      const loggingOut = service.logoutInstance();
+      await vi.waitFor(() => expect(socket.query).toHaveBeenCalledTimes(1));
+      await settle();
+
+      const [request, timeoutMs] = socket.query.mock.calls[0];
+      expect(timeoutMs).toBe(8_000);
+      expect(request.content).toEqual([
+        { tag: 'remove-companion-device', attrs: { jid: socket.user.id, reason: 'user_initiated' } },
+      ]);
+      expect(socket.logout).not.toHaveBeenCalled();
+      expect(socket.end).not.toHaveBeenCalled();
+
+      confirmRemoval();
+      await loggingOut;
+
+      expect(socket.logout).toHaveBeenCalledTimes(1);
+      expect(socket.end).toHaveBeenCalled();
+    });
+
     it('clears the stored credentials when WhatsApp rejects them (401) before any QR code', async () => {
       const authState = vi.mocked((await import('@utils/use-multi-file-auth-state-prisma')).default);
       const before = authState.mock.results.length;
