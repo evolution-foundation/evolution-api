@@ -836,6 +836,71 @@ describe('BaileysStartupService contract', () => {
       );
     });
 
+    it('keeps processing events while a profile picture of the history sync does not answer', async () => {
+      socket.profilePictureUrl = vi.fn(() => new Promise(() => undefined));
+
+      await socket.emitEvents({
+        'messaging-history.set': { chats: [], contacts: [{ id: jid, name: 'Ana' }], messages: [], isLatest: true },
+      });
+      await socket.emitEvents({ 'chats.update': [{ id: jid, archived: true }] });
+
+      await vi.waitFor(() => expect(emitted('chats.update')).toHaveLength(1));
+      expect(emitted('contacts.upsert')[0].data).toEqual([
+        expect.objectContaining({ remoteJid: jid, pushName: 'Ana' }),
+      ]);
+      expect(socket.profilePictureUrl).toHaveBeenCalledWith(jid, 'image');
+    });
+
+    it('fetches the pictures of one batch of contacts at a time and emits them in contacts.update', async () => {
+      const answers: Array<(url: string) => void> = [];
+      socket.profilePictureUrl = vi.fn(() => new Promise((resolve) => answers.push(resolve)));
+      const history = (id: string) => ({
+        'messaging-history.set': { chats: [], contacts: [{ id, name: 'Ana' }], messages: [], isLatest: false },
+      });
+
+      await socket.emitEvents(history(jid));
+      await socket.emitEvents(history(group));
+      await vi.waitFor(() => expect(emitted('contacts.upsert')).toHaveLength(2));
+      expect(socket.profilePictureUrl).toHaveBeenCalledTimes(1);
+
+      answers[0]('https://pps.whatsapp.net/1');
+      await vi.waitFor(() => expect(socket.profilePictureUrl).toHaveBeenCalledTimes(2));
+      expect(emitted('contacts.update')[0].data).toEqual([
+        expect.objectContaining({ remoteJid: jid, profilePicUrl: 'https://pps.whatsapp.net/1' }),
+      ]);
+    });
+
+    it('does not overwrite a contact updated while the pictures of the history sync were being fetched', async () => {
+      const answers: Array<(url: string) => void> = [];
+      socket.profilePictureUrl = vi.fn(() => new Promise((resolve) => answers.push(resolve)));
+
+      await socket.emitEvents({
+        'messaging-history.set': {
+          chats: [],
+          contacts: [
+            { id: jid, name: 'Ana' },
+            { id: group, name: 'Grupo' },
+          ],
+          messages: [],
+          isLatest: true,
+        },
+      });
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      const newer = socket.emitEvents({ 'contacts.update': [{ id: jid, name: 'Ana Maria' }] });
+      await vi.waitFor(() => expect(answers).toHaveLength(3));
+      answers[2]('https://pps.whatsapp.net/new');
+      await newer;
+      await vi.waitFor(() => expect(emitted('contacts.update')).toHaveLength(1));
+
+      answers[0]('https://pps.whatsapp.net/old');
+      answers[1]('https://pps.whatsapp.net/group');
+      await vi.waitFor(() => expect(emitted('contacts.update')).toHaveLength(2));
+
+      const [first, second] = emitted('contacts.update').map((event: any) => event.data);
+      expect(first).toEqual([expect.objectContaining({ remoteJid: jid, pushName: 'Ana Maria' })]);
+      expect(second).toEqual([expect.objectContaining({ remoteJid: group })]);
+    });
+
     it('stores the error status of an outgoing message and marks it failed in Chatwoot', async () => {
       const stored = { id: 'row-9', key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, chatwootMessageId: 55 };
       queryRawRef.current.mockResolvedValue([stored]);
