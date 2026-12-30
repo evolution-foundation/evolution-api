@@ -50,7 +50,11 @@ const node = {
 describe('ChatwootService.eventWhatsapp message types without a plain text field', () => {
   it.each([
     ['a Cloud API template', { templateMessage: { interactiveMessageTemplate: node } }, 'Tomorrow at 10'],
-    ['a classic template', { templateMessage: { hydratedTemplate: { hydratedContentText: 'Code ready' } } }, 'Code ready'],
+    [
+      'a classic template',
+      { templateMessage: { hydratedTemplate: { hydratedContentText: 'Code ready' } } },
+      'Code ready',
+    ],
     ['a buttons message', { buttonsMessage: { contentText: 'Pick one', buttons: [] } }, 'Pick one'],
     ['an interactive message that is not PIX', { interactiveMessage: node }, 'Tomorrow at 10'],
     ['a template button reply', { templateButtonReplyMessage: { selectedDisplayText: 'Confirm' } }, 'Confirm'],
@@ -100,7 +104,10 @@ describe('ChatwootService.eventWhatsapp message types without a plain text field
               name: 'payment_info',
               buttonParamsJson: JSON.stringify({
                 payment_settings: [
-                  { type: 'pix_static_code', pix_static_code: { merchant_name: 'Loja', key: 'a@b.com', key_type: 'EMAIL' } },
+                  {
+                    type: 'pix_static_code',
+                    pix_static_code: { merchant_name: 'Loja', key: 'a@b.com', key_type: 'EMAIL' },
+                  },
                 ],
               }),
             },
