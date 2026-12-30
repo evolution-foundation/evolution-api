@@ -2194,6 +2194,10 @@ export class ChatwootService {
     }
 
     const labels = (node.nativeFlowMessage?.buttons ?? []).map((button) => {
+      if (button?.name === 'payment_info') {
+        return undefined;
+      }
+
       try {
         const params = JSON.parse(button?.buttonParamsJson ?? '{}');
         return params.display_text ?? params.title ?? button?.name;
@@ -2813,26 +2817,9 @@ export class ChatwootService {
             }
           }
 
-          // Any other message with buttons (quick replies, links, calls...) was only logged as not mapped and never
-          // reached Chatwoot: show its text and its buttons instead.
-          if (!pixShown) {
-            const content = this.toChatwootMarkdown(this.getInteractiveText(body.message.interactiveMessage));
-            if (content) {
-              const send = await this.createMessage(
-                instance,
-                getConversation,
-                content,
-                messageType,
-                false,
-                [],
-                body,
-                'WAID:' + body.key.id,
-                quotedMsg,
-              );
-              if (!send) this.logger.warn('message not sent');
-            }
+          if (pixShown || !bodyMessage) {
+            return;
           }
-          return;
         }
 
         const isAdsMessage = (adsMessage && adsMessage.title) || adsMessage.body || adsMessage.thumbnailUrl;
