@@ -402,10 +402,17 @@ export class InstanceController {
   }
 
   public async connectionState({ instanceName }: InstanceDto) {
+    const instance = this.waMonitor.waInstances[instanceName];
+
+    // A Cloud API instance has no socket of its own: its state is what Meta says about the number.
+    if (typeof instance?.checkNumberStatus === 'function') {
+      await instance.checkNumberStatus().catch((error) => this.logger.warn(`checkNumberStatus failed: ${error}`));
+    }
+
     return {
       instance: {
         instanceName: instanceName,
-        state: this.waMonitor.waInstances[instanceName]?.connectionStatus?.state,
+        state: instance?.connectionStatus?.state,
       },
     };
   }
