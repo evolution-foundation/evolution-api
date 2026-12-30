@@ -22,6 +22,7 @@
   "cw.contactMessage.contact": "Contatto",
   "cw.contactMessage.name": "Nome",
   "cw.contactMessage.number": "Numero",
+  "cw.albumMessage": "[album: {{images}} foto, {{videos}} video]",
   "cw.message.notsent": "🚨 Impossibile inviare il messaggio. Controlla la tua connessione. {{error}}",
   "cw.message.numbernotinwhatsapp": "🚨 Il messaggio non è stato inviato perché il contatto non è un numero WhatsApp valido.",
   "cw.message.edited": "Messaggio modificato"
