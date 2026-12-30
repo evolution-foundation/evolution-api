@@ -75,6 +75,7 @@ describe('ChatwootService import database', () => {
   it.each([
     ['the Docker default', example],
     ['the previous Docker default', placeholder],
+    ['the Swarm example', 'postgresql://postgres:PASSWORD@postgres:5432/chatwoot?sslmode=disable'],
     ['the older example', 'postgres://user:password@hostname:port/dbname'],
     ['an empty setting', ''],
   ])('skips Chatwoot database writes with %s', async (_, uri) => {
@@ -93,6 +94,16 @@ describe('ChatwootService import database', () => {
     expect(update).not.toHaveBeenCalled();
     expect(service.pgClient.query).not.toHaveBeenCalled();
     expect(service.isImportHistoryAvailable()).toBeFalsy();
+  });
+
+  it('skips the contact import query when the placeholder prevents queuing contacts', async () => {
+    const { service } = buildService();
+    service.configService.get('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI = placeholder;
+    const query = vi.spyOn(service.pgClient, 'query').mockRejectedValue(new Error('unexpected query'));
+
+    service.addHistoryContacts(instance, [{ remoteJid: phoneJid }]);
+    expect(await chatwootImport.importHistoryContacts(instance, provider as any)).toBe(0);
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('accepts a configured database', () => {

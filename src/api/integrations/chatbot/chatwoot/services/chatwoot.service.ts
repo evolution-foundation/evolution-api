@@ -3129,11 +3129,12 @@ export class ChatwootService {
   public isImportHistoryAvailable() {
     const uri = this.configService.get<Chatwoot>('CHATWOOT').IMPORT.DATABASE.CONNECTION.URI;
 
-    // Existing deployments may still use a placeholder copied from an earlier .env.example.
+    // Existing deployments may still use a placeholder copied from an earlier Docker or Swarm example.
     return (
       !!uri &&
       uri !== 'postgres://user:password@hostname:port/dbname' &&
-      uri !== 'postgresql://user:passwprd@host:5432/chatwoot?sslmode=disable'
+      uri !== 'postgresql://user:passwprd@host:5432/chatwoot?sslmode=disable' &&
+      uri !== 'postgresql://postgres:PASSWORD@postgres:5432/chatwoot?sslmode=disable'
     );
   }
 
