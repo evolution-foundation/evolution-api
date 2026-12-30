@@ -54,6 +54,25 @@ export class InstanceRouter extends RouterBroker {
 
         return res.status(HttpStatus.OK).json(response);
       })
+      /**
+       * @route POST /instance/refreshProfile/:instanceName
+       * @description Asks WhatsApp (QR) or Meta (Cloud API) for the account's current profile name and picture, and
+       * saves them in the instance.
+       * @param {string} instanceName - Instance name
+       * @returns {{ instance: { instanceName, updated, nameChanged, pictureChanged, before, after, newDisplayName?, nameStatus? } }}
+       * @throws {400} The instance does not exist, is not connected, or is not a WhatsApp or Cloud API instance
+       * @throws {500} WhatsApp or Meta could not be asked (Meta's message is passed on)
+       */
+      .post(this.routerPath('refreshProfile'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<InstanceDto>({
+          request: req,
+          schema: null,
+          ClassRef: InstanceDto,
+          execute: (instance) => instanceController.refreshProfile(instance),
+        });
+
+        return res.status(HttpStatus.OK).json(response);
+      })
       .get(this.routerPath('fetchInstances', false), ...guards, async (req, res) => {
         const key = req.get('apikey');
 
