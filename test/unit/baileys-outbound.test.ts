@@ -259,4 +259,60 @@ describe('link preview', () => {
     expect(getLinkPreview).not.toHaveBeenCalled();
     expect(content.linkPreview).toBe(false);
   });
+
+  describe('custom card', () => {
+    const picture = () =>
+      sharp({ create: { width: 8, height: 8, channels: 3, background: '#993366' } })
+        .png()
+        .toBuffer();
+
+    it('sends the card with a base64 picture instead of the page preview', async () => {
+      const base64 = (await picture()).toString('base64');
+
+      const content = await sendText({
+        linkPreview: {
+          title: 'Card',
+          description: 'From the request',
+          thumbnailBase64: `data:image/png;base64,${base64}`,
+          canonicalUrl: 'https://example.com/landing',
+        },
+      });
+
+      expect(getLinkPreview).not.toHaveBeenCalled();
+      expect(content.contextInfo?.externalAdReply).toBeUndefined();
+      expect(content.linkPreview).toMatchObject({
+        'matched-text': url,
+        'canonical-url': 'https://example.com/landing',
+        title: 'Card',
+        description: 'From the request',
+      });
+      expect(content.linkPreview.jpegThumbnail?.length).toBeGreaterThan(0);
+      expect(content.linkPreview.highQualityThumbnail?.directPath).toBe('/x');
+      expect(await render(content)).toMatchObject({ text, matchedText: url, title: 'Card' });
+    });
+
+    it('downloads the picture of the card from its URL', async () => {
+      allowPrivateNetwork();
+      const media = await startMediaServer(0, await picture());
+
+      const content = await sendText({ linkPreview: { title: 'Card', thumbnailUrl: media.url } });
+
+      expect(getLinkPreview).not.toHaveBeenCalled();
+      expect(content.linkPreview).toMatchObject({ 'matched-text': url, 'canonical-url': url, title: 'Card' });
+      expect(content.linkPreview.jpegThumbnail?.length).toBeGreaterThan(0);
+      expect(media.delivered()).toBe(1);
+    });
+
+    it('sends the card without the picture when its URL is an internal address', async () => {
+      const listener = await startListener();
+
+      const content = await sendText({
+        linkPreview: { title: 'Card', thumbnailUrl: `http://127.0.0.1:${listener.port}/x.png` },
+      });
+
+      expect(content.linkPreview).toMatchObject({ 'matched-text': url, title: 'Card' });
+      expect(content.linkPreview.jpegThumbnail).toBeUndefined();
+      expect(listener.connections()).toBe(0);
+    });
+  });
 });

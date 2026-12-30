@@ -33,6 +33,26 @@ describe('textMessageSchema', () => {
     expect(validate({ ...base, mentioned: [] }, textMessageSchema).valid).toBe(false);
   });
 
+  it('accepts linkPreview as a boolean or as a card with a title', () => {
+    for (const linkPreview of [true, false, { title: 'Card' }]) {
+      expect(validate({ ...base, linkPreview }, textMessageSchema).valid).toBe(true);
+    }
+    const card = {
+      title: 'Card',
+      description: 'From the request',
+      thumbnailUrl: 'https://example.com/card.png',
+      thumbnailBase64: 'aGVsbG8=',
+      canonicalUrl: 'https://example.com/landing',
+    };
+    expect(validate({ ...base, linkPreview: card }, textMessageSchema).valid).toBe(true);
+  });
+
+  it('rejects a linkPreview card without a title or with unknown fields', () => {
+    for (const linkPreview of [{}, { title: '' }, { title: 'Card', image: 'x' }, 'yes']) {
+      expect(validate({ ...base, linkPreview }, textMessageSchema).valid).toBe(false);
+    }
+  });
+
   it('exposes the schema description in the error message', () => {
     const v = validate({ ...base, mentioned: ['abc'] }, textMessageSchema);
     expect(v.errors.map((e) => e.schema['description'])).toContain('"mentioned" must be an array of numeric strings');
