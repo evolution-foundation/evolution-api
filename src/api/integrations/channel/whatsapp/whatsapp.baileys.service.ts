@@ -39,6 +39,7 @@ import {
   CarouselCard,
   ContactMessage,
   KeyType,
+  LinkPreviewCard,
   MediaMessage,
   Options,
   SendAudioDto,
@@ -196,6 +197,8 @@ export type ChatRaw = {
 type MediaMessagePayload = { message: Record<string, unknown> } & Record<string, unknown>;
 
 const S3_MEDIA_TIMEOUT_MS = 60_000;
+
+const LINK_PREVIEW_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 
 const toS3KeySegment = (value: string | null | undefined) =>
   String(value ?? '')
@@ -2674,20 +2677,75 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async generateLinkPreview(text: string): Promise<WAUrlInfo | false> {
+  private async generateLinkPreview(text: string, card?: LinkPreviewCard): Promise<WAUrlInfo | false> {
+    if (card) return this.linkPreviewCard(text, card);
+
     const userAgent = this.configService.get<Baileys>('BAILEYS')?.LINK_PREVIEW_USER_AGENT || 'googlebot';
     const preview = await generateLinkPreviewIfRequired(
       text,
       (url) =>
         getUrlInfo(url, {
           thumbnailWidth: DEFAULT_CONNECTION_CONFIG.linkPreviewImageThumbnailWidth,
-          fetchOpts: { timeout: 3000, headers: { 'user-agent': userAgent } },
+          fetchOpts: {
+            timeout: 3000,
+            maxContentLength: LINK_PREVIEW_IMAGE_MAX_BYTES,
+            headers: { 'user-agent': userAgent },
+          },
           uploadImage: this.client.waUploadToServer,
           logger: this.client.logger,
         }),
       this.client.logger,
     );
     return preview ?? false;
+  }
+
+  private async linkPreviewCard(text: string, card: LinkPreviewCard): Promise<WAUrlInfo | false> {
+    const url = text.match(/https?:\/\/[^\s]+/)?.[0].replace(/[.,);\]]+$/u, '');
+    if (!url) return false;
+
+    const picture = card.thumbnailBase64
+      ? Buffer.from(card.thumbnailBase64.replace(/^data:[^;]+;base64,/, ''), 'base64')
+      : card.thumbnailUrl;
+
+    return {
+      'canonical-url': card.canonicalUrl || url,
+      'matched-text': url,
+      title: card.title,
+      description: card.description,
+      ...(await this.linkPreviewThumbnail(picture)),
+    };
+  }
+
+  private async linkPreviewThumbnail(
+    image?: string | Buffer,
+  ): Promise<Pick<WAUrlInfo, 'jpegThumbnail' | 'highQualityThumbnail'>> {
+    if (!image?.length) return {};
+
+    try {
+      const picture = typeof image === 'string' ? await this.downloadLinkPreviewImage(image) : image;
+      if (picture.length > LINK_PREVIEW_IMAGE_MAX_BYTES) throw new Error('picture is larger than 5 MB');
+
+      const { imageMessage } = await prepareWAMessageMedia(
+        { image: picture },
+        { upload: this.client.waUploadToServer, mediaTypeOverride: 'thumbnail-link' },
+      );
+      if (!imageMessage?.jpegThumbnail) throw new Error('picture is not an image');
+
+      return { jpegThumbnail: Buffer.from(imageMessage.jpegThumbnail), highQualityThumbnail: imageMessage };
+    } catch (error) {
+      this.logger.warn(`Link preview sent without thumbnail: ${error}`);
+      return {};
+    }
+  }
+
+  private async downloadLinkPreviewImage(url: string): Promise<Buffer> {
+    const response = await axios.get(url, {
+      responseType: 'arraybuffer',
+      timeout: 3000,
+      maxContentLength: LINK_PREVIEW_IMAGE_MAX_BYTES,
+      ...publicHttpAgents(),
+    });
+    return Buffer.from(response.data);
   }
 
   private async sendMessage(
@@ -2911,10 +2969,9 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      const linkPreview =
-        options?.linkPreview !== false && (message as any)?.conversation
-          ? await this.generateLinkPreview((message as any).conversation)
-          : false;
+      const text = (message as any)?.conversation;
+      const card = options?.linkPreview && typeof options.linkPreview === 'object' ? options.linkPreview : undefined;
+      const linkPreview = text && options?.linkPreview !== false ? await this.generateLinkPreview(text, card) : false;
 
       let quoted: WAMessage;
 

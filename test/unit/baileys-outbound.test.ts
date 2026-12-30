@@ -13,6 +13,7 @@ vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
 import { configService } from '@config/env.config';
 import { generateWAMessageContent, getUrlInfo, prepareWAMessageMedia, type WAUrlInfo } from 'baileys';
+import sharp from 'sharp';
 
 let cleanups: Array<() => unknown> = [];
 
@@ -49,14 +50,16 @@ function allowPrivateNetwork() {
   );
 }
 
-async function startMediaServer(size = 4096) {
+async function startMediaServer(size = 4096, body = Buffer.alloc(size, 1)) {
   let delivered = 0;
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.on('error', () => socket.destroy());
-    socket.write(`HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: ${size}\r\n\r\n`);
-    socket.end(Buffer.alloc(size, 1), () => (delivered += 1));
+    socket.write(
+      `HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: ${body.length}\r\n\r\n`,
+    );
+    socket.end(body, () => (delivered += 1));
   });
   server.listen(0, '127.0.0.1');
   cleanups.push(async () => {
@@ -210,6 +213,15 @@ describe('link preview', () => {
     expect(options?.fetchOpts).toMatchObject({ timeout: 3000, headers: { 'user-agent': sent } });
   });
 
+  it('caps the page picture at 5 MB', async () => {
+    vi.mocked(getUrlInfo).mockResolvedValueOnce(preview);
+
+    await sendText();
+
+    const [, options] = vi.mocked(getUrlInfo).mock.calls[0];
+    expect(options?.fetchOpts?.maxContentLength).toBe(5 * 1024 * 1024);
+  });
+
   it('sends the text without a preview when the page has none', async () => {
     vi.mocked(getUrlInfo).mockResolvedValueOnce(undefined);
 
@@ -234,6 +246,131 @@ describe('link preview', () => {
 
     expect(getUrlInfo).not.toHaveBeenCalled();
     expect(content.linkPreview).toBe(false);
+  });
+
+  describe('custom card', () => {
+    const picture = () =>
+      sharp({ create: { width: 8, height: 8, channels: 3, background: '#993366' } })
+        .png()
+        .toBuffer();
+
+    it('sends the card with a base64 picture instead of the page preview', async () => {
+      const base64 = (await picture()).toString('base64');
+
+      const { content } = await sendText({
+        linkPreview: {
+          title: 'Card',
+          description: 'From the request',
+          thumbnailBase64: `data:image/png;base64,${base64}`,
+          canonicalUrl: 'https://example.com/landing',
+        },
+      });
+
+      expect(getUrlInfo).not.toHaveBeenCalled();
+      expect(content.contextInfo?.externalAdReply).toBeUndefined();
+      expect(content.linkPreview).toMatchObject({
+        'matched-text': url,
+        'canonical-url': 'https://example.com/landing',
+        title: 'Card',
+        description: 'From the request',
+      });
+      expect(content.linkPreview.jpegThumbnail?.length).toBeGreaterThan(0);
+      expect(content.linkPreview.highQualityThumbnail?.directPath).toBe('/x');
+      expect(await render(content)).toMatchObject({ text, matchedText: url, title: 'Card' });
+    });
+
+    it('downloads the picture of the card from its URL', async () => {
+      allowPrivateNetwork();
+      const media = await startMediaServer(0, await picture());
+
+      const { content } = await sendText({ linkPreview: { title: 'Card', thumbnailUrl: media.url } });
+
+      expect(getUrlInfo).not.toHaveBeenCalled();
+      expect(content.linkPreview).toMatchObject({ 'matched-text': url, 'canonical-url': url, title: 'Card' });
+      expect(content.linkPreview.jpegThumbnail?.length).toBeGreaterThan(0);
+      expect(media.delivered()).toBe(1);
+    });
+
+    it('sends the card without the picture when its URL is an internal address', async () => {
+      const listener = await startListener();
+
+      const { content } = await sendText({
+        linkPreview: { title: 'Card', thumbnailUrl: `http://127.0.0.1:${listener.port}/x.png` },
+      });
+
+      expect(content.linkPreview).toMatchObject({ 'matched-text': url, title: 'Card' });
+      expect(content.linkPreview.jpegThumbnail).toBeUndefined();
+      expect(listener.connections()).toBe(0);
+    });
+
+    it.each(['thumbnailUrl', 'thumbnailBase64'])(
+      'sends the card without the picture when the picture is larger than 5 MB (%s)',
+      async (field) => {
+        allowPrivateNetwork();
+        const large = await sharp({
+          create: {
+            width: 1400,
+            height: 1400,
+            channels: 3,
+            background: '#000',
+            noise: { type: 'gaussian', mean: 128, sigma: 60 },
+          },
+        })
+          .png()
+          .toBuffer();
+        expect(large.length).toBeGreaterThan(5 * 1024 * 1024);
+        const thumbnail = field === 'thumbnailUrl' ? (await startMediaServer(0, large)).url : large.toString('base64');
+
+        const { content } = await sendText({ linkPreview: { title: 'Card', [field]: thumbnail } });
+
+        expect(content.linkPreview).toMatchObject({ 'matched-text': url, title: 'Card' });
+        expect(content.linkPreview.jpegThumbnail).toBeUndefined();
+        expect(content.linkPreview.highQualityThumbnail).toBeUndefined();
+      },
+    );
+
+    it('stops downloading the picture once it passes 5 MB', async () => {
+      allowPrivateNetwork();
+      const total = 64 * 1024 * 1024;
+      let sent = 0;
+      const server = createServer((socket) => {
+        socket.on('error', () => socket.destroy());
+        socket.write('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\n\r\n');
+        const chunk = Buffer.alloc(64 * 1024, 1);
+        const pump = () => {
+          while (sent < total && !socket.destroyed) {
+            sent += chunk.length;
+            if (!socket.write(chunk)) return void socket.once('drain', pump);
+          }
+          socket.end();
+        };
+        pump();
+      });
+      server.listen(0, '127.0.0.1');
+      cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+      await once(server, 'listening');
+
+      const { content } = await sendText({
+        linkPreview: {
+          title: 'Card',
+          thumbnailUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/x.png`,
+        },
+      });
+
+      expect(content.linkPreview).toMatchObject({ title: 'Card' });
+      expect(content.linkPreview.highQualityThumbnail).toBeUndefined();
+      expect(sent).toBeLessThan(total / 2);
+    });
+
+    it('sends the card without the picture when the picture is not an image', async () => {
+      const { content } = await sendText({
+        linkPreview: { title: 'Card', thumbnailBase64: Buffer.from('not an image').toString('base64') },
+      });
+
+      expect(content.linkPreview).toMatchObject({ 'matched-text': url, title: 'Card' });
+      expect(content.linkPreview.jpegThumbnail).toBeUndefined();
+      expect(content.linkPreview.highQualityThumbnail).toBeUndefined();
+    });
   });
 
   it('refuses hosts that point to the internal network', async () => {
