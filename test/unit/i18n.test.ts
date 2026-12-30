@@ -17,7 +17,9 @@ describe('i18n', () => {
   });
 
   it('loads every translation file with the same keys as English', () => {
-    const languages = readdirSync(translationsPath).map((file) => file.replace(/\.json$/, ''));
+    const languages = readdirSync(translationsPath)
+      .filter((file) => file.endsWith('.json'))
+      .map((file) => file.replace(/\.json$/, ''));
 
     for (const language of languages) {
       expect(i18next.hasResourceBundle(language, 'translation'), language).toBe(true);
