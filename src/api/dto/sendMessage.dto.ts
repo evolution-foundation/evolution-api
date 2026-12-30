@@ -8,10 +8,8 @@ export class Quoted {
 export class LinkPreviewCard {
   title: string;
   description?: string;
-  // picture of the card: a url or a base64 string (jpeg/png)
   thumbnailUrl?: string;
   thumbnailBase64?: string;
-  // shown as the card's address; defaults to the first link in the text
   canonicalUrl?: string;
 }
 
