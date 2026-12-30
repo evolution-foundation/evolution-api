@@ -2686,7 +2686,11 @@ export class BaileysStartupService extends ChannelStartupService {
       (url) =>
         getUrlInfo(url, {
           thumbnailWidth: DEFAULT_CONNECTION_CONFIG.linkPreviewImageThumbnailWidth,
-          fetchOpts: { timeout: 3000, headers: { 'user-agent': userAgent } },
+          fetchOpts: {
+            timeout: 3000,
+            maxContentLength: LINK_PREVIEW_IMAGE_MAX_BYTES,
+            headers: { 'user-agent': userAgent },
+          },
           uploadImage: this.client.waUploadToServer,
           logger: this.client.logger,
         }),
