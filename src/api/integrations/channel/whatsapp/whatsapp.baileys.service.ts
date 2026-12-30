@@ -189,6 +189,25 @@ export type ChatRaw = {
   unreadMessages?: number;
 };
 
+type MediaMessagePayload = { message: Record<string, unknown> } & Record<string, unknown>;
+
+const S3_MEDIA_TIMEOUT_MS = 60_000;
+
+const toS3KeySegment = (value: string | null | undefined) =>
+  String(value ?? '')
+    .replace(/[/\\]/g, '_')
+    .replace(/^\.+$/, '_');
+
+class TimeoutError extends Error {}
+
+const withTimeout = <T>(task: Promise<T>, ms: number, label: string): Promise<T> => {
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new TimeoutError(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
+};
+
 const groupMetadataCache = new CacheService(new CacheEngine(configService, 'groups').getEngine());
 
 // Adicione a função getVideoDuration no início do arquivo
@@ -773,6 +792,11 @@ export class BaileysStartupService extends ChannelStartupService {
       return undefined;
     }
 
+    if (await this.isMessageDeleted(stored)) {
+      this.logger.verbose(`Message ${key.id} was deleted for everyone, not resending it`);
+      return undefined;
+    }
+
     const messageSecret = stored.message.messageContextInfo?.messageSecret as unknown;
     if (typeof messageSecret !== 'string') {
       return stored.message;
@@ -782,6 +806,25 @@ export class BaileysStartupService extends ChannelStartupService {
       ...stored.message,
       messageContextInfo: { ...stored.message.messageContextInfo, messageSecret: Buffer.from(messageSecret, 'base64') },
     };
+  }
+
+  /** A later EDITED or ack write can overwrite the row mark, so the DELETED MessageUpdate is checked too. */
+  private async isMessageDeleted(stored: any): Promise<boolean> {
+    if (stored.status === 'DELETED' || stored.key?.deleted === true) {
+      return true;
+    }
+
+    try {
+      const deletion = await this.prismaRepository.messageUpdate.findFirst({
+        where: { messageId: stored.id, instanceId: this.instanceId, status: 'DELETED' },
+        select: { id: true },
+      });
+
+      return !!deletion;
+    } catch (error) {
+      this.logger.warn(`Failed to check whether message ${stored.id} was deleted: ${error?.message ?? error}`);
+      return true;
+    }
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {
@@ -1701,8 +1744,6 @@ export class BaileysStartupService extends ChannelStartupService {
             content?.ptvMessage ||
             content?.audioMessage;
 
-          const isVideo = content?.videoMessage;
-
           if (this.localSettings.readMessages && received.key.id !== 'status@broadcast') {
             await this.client.readMessages([received.key]);
           }
@@ -1741,10 +1782,13 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
+          let storedMessageId: string | undefined;
+
           if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
             // eslint-disable-next-line @typescript-eslint/no-unused-vars
             const { pollUpdates, ...messageData } = messageRaw as any;
             const msg = await this.prismaRepository.message.create({ data: messageData });
+            storedMessageId = msg.id;
 
             const { remoteJid } = received.key;
             const timestamp = msg.messageTimestamp;
@@ -1769,62 +1813,10 @@ export class BaileysStartupService extends ChannelStartupService {
             } else {
               this.logger.info('Ignoring duplicate read message update to avoid deadlock');
             }
+          }
 
-            if (isMedia) {
-              if (this.configService.get<S3>('S3').ENABLE) {
-                try {
-                  if (isVideo && !this.configService.get<S3>('S3').SAVE_VIDEO) {
-                    this.logger.warn('Video upload is disabled. Skipping video upload.');
-                    // Skip video upload by returning early from this block
-                    return;
-                  }
-
-                  const message: any = { ...received, message: content };
-
-                  // Verificação adicional para garantir que há conteúdo de mídia real
-                  const hasRealMedia = this.hasValidMediaContent(message);
-
-                  if (!hasRealMedia) {
-                    this.logger.warn('Message detected as media but contains no valid media content');
-                  } else {
-                    const media = await this.getBase64FromMediaMessage({ message }, true);
-
-                    if (!media) {
-                      this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
-                      return;
-                    }
-
-                    const { buffer, mediaType, fileName, size } = media;
-                    const mimetype = mimeTypes.lookup(fileName).toString();
-                    const fullName = join(
-                      `${this.instance.id}`,
-                      received.key.remoteJid,
-                      mediaType,
-                      `${Date.now()}_${fileName}`,
-                    );
-                    await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
-
-                    await this.prismaRepository.media.create({
-                      data: {
-                        messageId: msg.id,
-                        instanceId: this.instanceId,
-                        type: mediaType,
-                        fileName: fullName,
-                        mimetype,
-                      },
-                    });
-
-                    const mediaUrl = await s3Service.getObjectUrl(fullName);
-
-                    (messageRaw.message as any).mediaUrl = mediaUrl;
-
-                    await this.prismaRepository.message.update({ where: { id: msg.id }, data: messageRaw });
-                  }
-                } catch (error) {
-                  this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
-                }
-              }
-            }
+          if (isMedia && this.configService.get<S3>('S3').ENABLE) {
+            await this.uploadReceivedMediaToS3({ ...received, message: content }, messageRaw, storedMessageId);
           }
 
           if (this.localWebhook.enabled) {
@@ -2081,8 +2073,21 @@ export class BaileysStartupService extends ChannelStartupService {
           if (update.message === null && update.status === undefined) {
             this.sendDataWebhook(Events.MESSAGES_DELETE, { ...key, status: 'DELETED' });
 
+            if (findMessage?.id) {
+              try {
+                await this.prismaRepository.message.update({
+                  where: { id: findMessage.id },
+                  data: { status: 'DELETED' },
+                });
+              } catch (error) {
+                this.logger.warn(
+                  `Failed to mark revoked message ${findMessage.id} as deleted: ${error?.message ?? error}`,
+                );
+              }
+            }
+
             if (this.configService.get<Database>('DATABASE').SAVE_DATA.MESSAGE_UPDATE)
-              await this.prismaRepository.messageUpdate.create({ data: message });
+              await this.prismaRepository.messageUpdate.create({ data: { ...message, status: 'DELETED' } });
 
             if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
               this.chatwootService.eventWhatsapp(
@@ -4821,7 +4826,7 @@ export class BaileysStartupService extends ChannelStartupService {
         if (messageId) {
           const isLogicalDeleted = configService.get<Database>('DATABASE').DELETE_DATA.LOGICAL_MESSAGE_DELETE;
           let message = await this.prismaRepository.message.findFirst({
-            where: { key: { path: jsonPath('id'), equals: messageId } },
+            where: { instanceId: this.instanceId, key: { path: jsonPath('id'), equals: messageId } },
           });
           if (isLogicalDeleted) {
             if (!message) return response;
@@ -4877,6 +4882,88 @@ export class BaileysStartupService extends ChannelStartupService {
       ptvMessage: 'video',
     };
     return map[mediaType] || null;
+  }
+
+  private async uploadReceivedMediaToS3(
+    message: WAMessage,
+    messageRaw: MediaMessagePayload,
+    storedMessageId?: string,
+  ): Promise<void> {
+    const upload = this.storeMediaInS3(message, { ...messageRaw, message: { ...messageRaw.message } }, storedMessageId);
+
+    try {
+      const mediaUrl = await withTimeout(upload, S3_MEDIA_TIMEOUT_MS, 'S3 media upload');
+
+      if (mediaUrl) {
+        messageRaw.message.mediaUrl = mediaUrl;
+      }
+    } catch (error) {
+      this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
+
+      if (error instanceof TimeoutError) {
+        upload.catch((late) =>
+          this.logger.error(['Error on upload file to minio after timeout', late?.message, late?.stack]),
+        );
+      }
+    }
+  }
+
+  private async storeMediaInS3(
+    message: WAMessage,
+    snapshot: MediaMessagePayload,
+    storedMessageId?: string,
+  ): Promise<string | undefined> {
+    if (message.message?.videoMessage && !this.configService.get<S3>('S3').SAVE_VIDEO) {
+      this.logger.warn('Video upload is disabled. Skipping video upload.');
+      return;
+    }
+
+    if (!this.hasValidMediaContent(message)) {
+      this.logger.warn('Message detected as media but contains no valid media content');
+      return;
+    }
+
+    const media = await this.getBase64FromMediaMessage({ message } as getBase64FromMediaMessageDto, true);
+
+    if (!media) {
+      this.logger.verbose('No valid media to upload (messageContextInfo only), skipping MinIO');
+      return;
+    }
+
+    const { buffer, mediaType, fileName, size } = media;
+    const mimetype = mimeTypes.lookup(fileName).toString();
+    const fullName = join(
+      ...[this.instance.id, message.key.remoteJid, message.key.id, mediaType, fileName].map(toS3KeySegment),
+    );
+
+    const uploaded = await s3Service.uploadFile(fullName, buffer, size.fileLength?.low, { 'Content-Type': mimetype });
+
+    if (uploaded instanceof Error) {
+      throw uploaded;
+    }
+
+    if (storedMessageId) {
+      await this.prismaRepository.media.create({
+        data: {
+          messageId: storedMessageId,
+          instanceId: this.instanceId,
+          type: mediaType,
+          fileName: fullName,
+          mimetype,
+        },
+      });
+    }
+
+    const mediaUrl = await s3Service.getObjectUrl(fullName);
+
+    if (storedMessageId) {
+      await this.prismaRepository.message.update({
+        where: { id: storedMessageId },
+        data: { ...snapshot, message: { ...snapshot.message, mediaUrl } } as Prisma.MessageUncheckedUpdateInput,
+      });
+    }
+
+    return mediaUrl;
   }
 
   public async getBase64FromMediaMessage(data: getBase64FromMediaMessageDto, getBuffer = false) {
