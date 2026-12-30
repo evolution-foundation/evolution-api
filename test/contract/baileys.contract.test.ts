@@ -720,6 +720,95 @@ describe('BaileysStartupService contract', () => {
       return prismaRef.current.message.update.mock.calls.find(([args]: any) => args.where.id === originalRow.id)?.[0];
     };
 
+    const receiveUpdate = async (message: unknown, messageTimestamp = 1700000100) => {
+      await socket.emitEvents({
+        'messages.update': [
+          { key: { ...originalRow.key }, update: { message: { editedMessage: { message } }, messageTimestamp } },
+        ],
+      });
+      await service.eventProcessingQueue;
+    };
+    const events = (name: string) => emitMock.mock.calls.map(([arg]: any) => arg).filter((arg) => arg.event === name);
+
+    it('applies an edit from messages.update and keeps the original context for later edits', async () => {
+      const messageContextInfo = { messageSecret: 'dGVzdA==' };
+      queryRawRef.current.mockResolvedValue([
+        { ...originalRow, message: { ...originalRow.message, messageContextInfo } },
+      ]);
+      const prisma = prismaRef.current;
+      prisma.messageUpdate.create = vi.fn();
+      const content = { conversation: 'depois' };
+      await receiveUpdate(content);
+
+      expect(prisma.message.update).toHaveBeenCalledWith({
+        where: { id: originalRow.id },
+        data: { message: { ...content, messageContextInfo }, status: 'EDITED', messageTimestamp: 1700000100 },
+      });
+      expect(prisma.messageUpdate.create).toHaveBeenCalledExactlyOnceWith({
+        data: expect.objectContaining({ keyId: originalRow.key.id, status: 'EDITED' }),
+      });
+      expect(events('messages.update').map((event) => event.data.status)).toEqual(['EDITED']);
+      expect(events('messages.edited')[0].data).toMatchObject({ key: originalRow.key, editedMessage: content });
+      expect(content).not.toHaveProperty('messageContextInfo');
+
+      await receiveUpdate(content);
+      expect(events('messages.update')).toHaveLength(1);
+      expect(events('messages.edited')).toHaveLength(1);
+
+      await receiveUpdate({ conversation: 'outra' });
+      expect(prisma.message.update).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['update', 'upsert'])('handles a plaintext edit once with %s first', async (first) => {
+      service.configService.get('CHATWOOT').ENABLED = true;
+      service.localChatwoot.enabled = true;
+      service.chatwootService.eventWhatsapp = vi.fn();
+      queryRawRef.current.mockResolvedValue([originalRow]);
+      const content = { conversation: 'depois' };
+      if (first === 'update') await receiveUpdate(content);
+      await receiveEdit(content);
+      if (first === 'upsert') await receiveUpdate(content);
+
+      expect(prismaRef.current.message.update).toHaveBeenCalledTimes(1);
+      expect(events('messages.edited')).toHaveLength(1);
+      expect(events('messages.update').map((event) => event.data.status)).toEqual(['EDITED']);
+      expect(service.chatwootService.eventWhatsapp).toHaveBeenCalledExactlyOnceWith(
+        'messages.edit',
+        expect.anything(),
+        expect.objectContaining({ key: originalRow.key, editedMessage: content }),
+      );
+    });
+
+    it('emits edits without a stored row', async () => {
+      await receiveUpdate({ conversation: 'depois' });
+      expect(events('messages.edited')).toHaveLength(1);
+      expect(prismaRef.current.message.update).not.toHaveBeenCalled();
+    });
+
+    it('emits the edit without querying for a row when message saving is off', async () => {
+      const save = service.configService.get('DATABASE').SAVE_DATA;
+      save.NEW_MESSAGE = save.HISTORIC = false;
+      const lookup = vi.spyOn(service, 'getMessage');
+      await receiveUpdate({ conversation: 'depois' });
+      expect(events('messages.edited')).toHaveLength(1);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it.each([{ eventMessage: { name: 'meeting' } }, { pollCreationMessage: { name: 'lunch' } }])(
+      'keeps the edited content for %o',
+      async (content) => {
+        queryRawRef.current.mockResolvedValue([originalRow]);
+        await receiveUpdate(content);
+        expect(prismaRef.current.message.update.mock.calls[0][0].data.message).toEqual(content);
+      },
+    );
+
+    it('keeps stored content on a metadata-only update', async () => {
+      queryRawRef.current.mockResolvedValue([originalRow]);
+      await receiveUpdate({ messageContextInfo: {} });
+      expect(prismaRef.current.message.update.mock.calls[0][0].data).not.toHaveProperty('message');
+    });
+
     it.each([
       ['no payload', null],
       ['a payload with only metadata', { messageContextInfo: {} }],

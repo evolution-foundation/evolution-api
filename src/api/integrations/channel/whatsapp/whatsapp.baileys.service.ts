@@ -1317,6 +1317,69 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  // Baileys can deliver a plaintext edit through both upsert and update, in either order.
+  private readonly recentEdits = new Map<string, { messageId?: string; updateEmitted: boolean }>();
+
+  private async applyMessageEdit(edit: proto.Message.IProtocolMessage, receivedAt: WAMessage['messageTimestamp']) {
+    const { key, editedMessage } = edit;
+    const timestamp = edit.timestampMs ? Math.floor(Number(edit.timestampMs) / 1000) : Number(receivedAt);
+    const fingerprint =
+      key?.id && edit.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT
+        ? createHash('sha256')
+            .update(JSON.stringify([key.id, timestamp, editedMessage]))
+            .digest('hex')
+        : undefined;
+    if (fingerprint && this.recentEdits.has(fingerprint)) return this.recentEdits.get(fingerprint);
+
+    if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+      this.chatwootService.eventWhatsapp(
+        'messages.edit',
+        { instanceName: this.instance.name, instanceId: this.instance.id },
+        edit,
+      );
+    }
+    await this.sendDataWebhook(Events.MESSAGES_EDITED, edit);
+
+    const save = this.configService.get<Database>('DATABASE').SAVE_DATA;
+    const stored =
+      key?.id && (save.NEW_MESSAGE || save.HISTORIC)
+        ? ((await this.getMessage(key, true)) as { id?: string; message?: proto.IMessage })
+        : undefined;
+    if (stored?.id) {
+      // Keep the original secret for subsequent edits, without adding it to the webhook payload.
+      const secret = stored.message?.messageContextInfo?.messageSecret;
+      const content =
+        secret && !editedMessage?.messageContextInfo?.messageSecret
+          ? { ...editedMessage, messageContextInfo: { ...editedMessage?.messageContextInfo, messageSecret: secret } }
+          : editedMessage;
+      await this.prismaRepository.message.update({
+        where: { id: stored.id },
+        data: {
+          ...(getContentType(editedMessage) ? { message: content as Prisma.InputJsonValue } : {}),
+          ...(Number.isFinite(timestamp) ? { messageTimestamp: timestamp } : {}),
+          status: 'EDITED',
+        },
+      });
+      await this.prismaRepository.messageUpdate.create({
+        data: {
+          fromMe: key.fromMe,
+          keyId: key.id,
+          remoteJid: key.remoteJid,
+          status: 'EDITED',
+          instanceId: this.instanceId,
+          messageId: stored.id,
+        },
+      });
+    }
+    const result = { messageId: stored?.id, updateEmitted: false };
+    if (fingerprint) {
+      // Bound per-instance history even when the optional cache is disabled.
+      if (this.recentEdits.size >= 256) this.recentEdits.delete(this.recentEdits.keys().next().value);
+      this.recentEdits.set(fingerprint, result);
+    }
+    return result;
+  }
+
   private readonly messageHandle = {
     'messaging-history.set': async ({
       messages,
@@ -1590,47 +1653,10 @@ export class BaileysStartupService extends ChannelStartupService {
             received?.message?.protocolMessage || received?.message?.editedMessage?.message?.protocolMessage;
 
           if (editedMessage) {
-            if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled)
-              this.chatwootService.eventWhatsapp(
-                'messages.edit',
-                { instanceName: this.instance.name, instanceId: this.instance.id },
-                editedMessage,
-              );
-
-            await this.sendDataWebhook(Events.MESSAGES_EDITED, editedMessage);
-
             if (received.key?.id && editedMessage.key?.id) {
               await this.baileysCache.set(`protocol_${received.key.id}`, editedMessage.key.id, 60 * 60 * 24);
             }
-
-            const oldMessage = await this.getMessage(editedMessage.key, true);
-            if ((oldMessage as any)?.id) {
-              const editedMessageTimestamp = Long.isLong(received?.messageTimestamp)
-                ? Math.floor(received?.messageTimestamp.toNumber())
-                : Math.floor(received?.messageTimestamp as number);
-
-              const editedContent = editedMessage.editedMessage as any;
-              const hasEditedContent = !!getContentType(editedContent);
-
-              await this.prismaRepository.message.update({
-                where: { id: (oldMessage as any).id },
-                data: {
-                  ...(hasEditedContent ? { message: editedContent } : {}),
-                  messageTimestamp: editedMessageTimestamp,
-                  status: 'EDITED',
-                },
-              });
-              await this.prismaRepository.messageUpdate.create({
-                data: {
-                  fromMe: editedMessage.key.fromMe,
-                  keyId: editedMessage.key.id,
-                  remoteJid: editedMessage.key.remoteJid,
-                  status: 'EDITED',
-                  instanceId: this.instanceId,
-                  messageId: (oldMessage as any).id,
-                },
-              });
-            }
+            await this.applyMessageEdit(editedMessage, received.messageTimestamp);
           }
 
           if ((type !== 'notify' && type !== 'append') || editedMessage || !received?.message) {
@@ -1999,6 +2025,30 @@ export class BaileysStartupService extends ChannelStartupService {
         const normalizedParticipant = keyAny.participant;
 
         if (settings?.groupsIgnore && normalizedRemoteJid?.includes('@g.us')) {
+          continue;
+        }
+
+        if (update.message?.editedMessage && key.id && normalizedRemoteJid !== 'status@broadcast') {
+          const edit = await this.applyMessageEdit(
+            {
+              key,
+              type: proto.Message.ProtocolMessage.Type.MESSAGE_EDIT,
+              editedMessage: update.message.editedMessage.message,
+            },
+            update.messageTimestamp,
+          );
+          if (edit.updateEmitted) continue;
+          edit.updateEmitted = true;
+          this.sendDataWebhook(Events.MESSAGES_UPDATE, {
+            keyId: key.id,
+            remoteJid: normalizedRemoteJid,
+            fromMe: key.fromMe,
+            participant: normalizedParticipant,
+            status: 'EDITED',
+            instanceId: this.instanceId,
+            messageId: edit.messageId,
+            message: update.message,
+          });
           continue;
         }
 
