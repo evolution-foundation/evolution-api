@@ -2,6 +2,7 @@
   "qrgeneratedsuccesfully": "QRCode generato con successo!",
   "scanqr": "Scansiona questo codice QR entro i prossimi 40 secondi.",
   "qrlimitreached": "Limite di generazione QRCode raggiunto. Per generare un nuovo QRCode, invia nuovamente il messaggio 'init'.",
+  "cw.inbox.qrError": "🚨 Impossibile consegnare il codice QR. Invia 'init' in questa conversazione per riprovare.",
   "cw.inbox.connected": "🚀 Connessione stabilita con successo!",
   "cw.inbox.disconnect": "🚨 Disconnessione di WhatsApp dalla casella di posta *{{inboxName}}*.",
   "cw.inbox.alreadyConnected": "🚨 L'istanza {{inboxName}} è già connessa.",
