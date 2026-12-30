@@ -114,6 +114,7 @@ describe('BaileysStartupService contract', () => {
       {},
       {
         get: (_t, model: string) => {
+          if (model === '$transaction') return (writes: Promise<unknown>[]) => Promise.all(writes);
           if (model === '$queryRaw') return queryRawRef.current;
           if (model === '$executeRaw') return vi.fn(async () => []);
           if (!models.has(model)) {
@@ -710,8 +711,10 @@ describe('BaileysStartupService contract', () => {
           messages: [
             {
               key: { id: 'EDIT-1', remoteJid, fromMe: false },
-              messageTimestamp: 1700000100,
-              message: { protocolMessage: { type: 14, key: originalRow.key, editedMessage } },
+              messageTimestamp: 1700000090,
+              message: {
+                protocolMessage: { type: 14, key: originalRow.key, timestampMs: 1700000100123, editedMessage },
+              },
             },
           ],
         },
@@ -720,10 +723,15 @@ describe('BaileysStartupService contract', () => {
       return prismaRef.current.message.update.mock.calls.find(([args]: any) => args.where.id === originalRow.id)?.[0];
     };
 
-    const receiveUpdate = async (message: unknown, messageTimestamp = 1700000100) => {
+    const receiveUpdate = async (
+      message: unknown,
+      messageTimestamp = 1700000100,
+      extra = {},
+      key = originalRow.key,
+    ) => {
       await socket.emitEvents({
         'messages.update': [
-          { key: { ...originalRow.key }, update: { message: { editedMessage: { message } }, messageTimestamp } },
+          { key: { ...key }, update: { message: { editedMessage: { message } }, messageTimestamp, ...extra } },
         ],
       });
       await service.eventProcessingQueue;
@@ -731,6 +739,7 @@ describe('BaileysStartupService contract', () => {
     const events = (name: string) => emitMock.mock.calls.map(([arg]: any) => arg).filter((arg) => arg.event === name);
 
     it('applies an edit from messages.update and keeps the original context for later edits', async () => {
+      service.configService.get('DATABASE').SAVE_DATA.MESSAGE_UPDATE = true;
       const messageContextInfo = { messageSecret: 'dGVzdA==' };
       queryRawRef.current.mockResolvedValue([
         { ...originalRow, message: { ...originalRow.message, messageContextInfo } },
@@ -755,8 +764,71 @@ describe('BaileysStartupService contract', () => {
       expect(events('messages.update')).toHaveLength(1);
       expect(events('messages.edited')).toHaveLength(1);
 
+      queryRawRef.current.mockResolvedValue([{ ...originalRow, ...prisma.message.update.mock.calls[0][0].data }]);
       await receiveUpdate({ conversation: 'outra' });
+      expect(prisma.message.update.mock.calls[1][0].data.message).toEqual({
+        conversation: 'outra',
+        messageContextInfo,
+      });
       expect(prisma.message.update).toHaveBeenCalledTimes(2);
+    });
+
+    it('updates the message without recording history when update saving is off', async () => {
+      service.configService.get('DATABASE').SAVE_DATA.MESSAGE_UPDATE = false;
+      queryRawRef.current.mockResolvedValue([originalRow]);
+      prismaRef.current.messageUpdate.create = vi.fn();
+      await receiveUpdate({ conversation: 'new' });
+      expect(prismaRef.current.message.update).toHaveBeenCalledOnce();
+      expect(prismaRef.current.messageUpdate.create).not.toHaveBeenCalled();
+    });
+
+    it('handles receipts buffered with a new or repeated edit', async () => {
+      queryRawRef.current.mockResolvedValue([originalRow]);
+      const content = { conversation: 'new' };
+      await receiveUpdate(content, 1700000100, { status: 3 });
+      await receiveUpdate(content, 1700000100, { status: 4 });
+      expect(events('messages.edited')).toHaveLength(1);
+      const updates = events('messages.update').map((event) => event.data);
+      expect(updates.map((data) => data.status)).toEqual(['EDITED', 'DELIVERY_ACK', 'READ']);
+      expect(updates.filter((data) => data.message)).toHaveLength(1);
+    });
+
+    it('keeps a buffered poll update without synthesizing an acknowledgement', async () => {
+      queryRawRef.current.mockResolvedValue([originalRow]);
+      await receiveUpdate({ conversation: 'new' }, 1700000100, { pollUpdates: [] });
+      const updates = events('messages.update').map((event) => event.data);
+      expect(updates.some((data) => data.pollUpdates)).toBe(true);
+      expect(updates.some((data) => data.status === 'SERVER_ACK')).toBe(false);
+    });
+
+    it('ignores an older edit of an already edited row', async () => {
+      queryRawRef.current.mockResolvedValue([{ ...originalRow, status: 'EDITED', messageTimestamp: 1700000200 }]);
+      await receiveUpdate({ conversation: 'stale' });
+      expect(prismaRef.current.message.update).not.toHaveBeenCalled();
+      expect(events('messages.edited')).toHaveLength(0);
+    });
+
+    it('selects the matching chat and uses its stored phone JID for an incoming LID', async () => {
+      const lid = '123@lid';
+      const other = { ...originalRow, id: 'other', key: { ...originalRow.key, remoteJid: 'other@s.whatsapp.net' } };
+      queryRawRef.current.mockResolvedValue([
+        other,
+        { ...originalRow, key: { ...originalRow.key, remoteJidAlt: lid } },
+      ]);
+      await receiveUpdate({ conversation: 'new' }, 1700000100, {}, { ...originalRow.key, remoteJid: lid });
+      expect(prismaRef.current.message.update.mock.calls[0][0].where.id).toBe(originalRow.id);
+      expect(events('messages.edited')[0].data.key.remoteJid).toBe(remoteJid);
+      expect(events('messages.update')[0].data.remoteJid).toBe(remoteJid);
+      await receiveUpdate({ conversation: 'new' }, 1700000100, {}, other.key);
+      expect(prismaRef.current.message.update.mock.calls[1][0].where.id).toBe('other');
+    });
+
+    it('retries a rejected update webhook without repeating the edit', async () => {
+      emitMock.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('delivery failed'));
+      await receiveUpdate({ conversation: 'new' });
+      await receiveUpdate({ conversation: 'new' });
+      expect(events('messages.edited')).toHaveLength(1);
+      expect(events('messages.update')).toHaveLength(2);
     });
 
     it.each(['update', 'upsert'])('handles a plaintext edit once with %s first', async (first) => {
