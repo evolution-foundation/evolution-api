@@ -470,6 +470,19 @@ describe('ChatwootService bot contact', () => {
     expect(service.createBotMessage).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the QR code failure state off Object.prototype for a "__proto__" instance name', async () => {
+    const { service } = botService();
+    vi.spyOn(service, 'createBotQr').mockResolvedValue(undefined);
+
+    try {
+      await service.eventWhatsapp('qrcode.updated', { instanceName: '__proto__' }, qrEvent);
+
+      expect(({} as any).qrErrorNotified).toBeUndefined();
+    } finally {
+      delete (Object.prototype as any).qrErrorNotified;
+    }
+  });
+
   it('reopens the latest resolved bot conversation of the inbox to post the QR code', async () => {
     const { service, client } = buildService();
     vi.spyOn(service, 'findContact').mockResolvedValue({ id: 9, identifier: '123456' });

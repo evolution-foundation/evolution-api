@@ -1667,7 +1667,7 @@ export class ChatwootService {
 
           if (state !== 'open') {
             const number = command.split(':')[1];
-            waInstance.qrErrorNotified = false;
+            this.setQrErrorNotified(instance, false);
             try {
               await waInstance.connectToWhatsapp(number);
             } catch (error) {
@@ -3043,7 +3043,7 @@ export class ChatwootService {
           );
 
           if (posted) {
-            waInstance.qrErrorNotified = false;
+            this.setQrErrorNotified(instance, false);
           } else {
             await this.notifyQrError(instance);
           }
@@ -3059,20 +3059,26 @@ export class ChatwootService {
   }
 
   private async notifyQrError(instance: InstanceDto) {
-    const waInstance = this.waMonitor.waInstances[instance.instanceName];
+    const notified = this.waMonitor.waInstances[instance.instanceName]?.qrErrorNotified;
 
-    if (!this.configService.get<Chatwoot>('CHATWOOT').BOT_CONTACT || waInstance?.qrErrorNotified) {
+    if (!this.configService.get<Chatwoot>('CHATWOOT').BOT_CONTACT || notified) {
       return;
     }
 
-    if (waInstance) {
-      waInstance.qrErrorNotified = true;
-    }
+    this.setQrErrorNotified(instance, true);
 
     try {
       await this.createBotMessage(instance, i18next.t('cw.inbox.qrError'), 'incoming');
     } catch (error) {
       this.logger.error(error);
+    }
+  }
+
+  private setQrErrorNotified(instance: InstanceDto, notified: boolean) {
+    const { waInstances } = this.waMonitor;
+
+    if (Object.prototype.hasOwnProperty.call(waInstances, instance.instanceName)) {
+      waInstances[instance.instanceName].qrErrorNotified = notified;
     }
   }
 
