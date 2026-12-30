@@ -32,8 +32,22 @@ function formatBRNumber(jid: string) {
   }
 }
 
+/**
+ * A business-scoped user ID (BSUID) of the Cloud API: the user's ISO 3166 alpha-2 country code, a period and up to
+ * 128 alphanumeric characters (`US.13491208655302741918`); a parent BSUID has `ENT` in between
+ * (`US.ENT.11815799212886844830`). Meta sends it for every user and, for those who adopted a username, may send it
+ * instead of the phone number. It is not a phone number, and requests must use it whole.
+ */
+export function isBsuid(value: string): boolean {
+  return /^[A-Z]{2}(\.ENT)?\.[A-Za-z0-9]{1,128}$/.test(String(value ?? '').split('@')[0]);
+}
+
 export function createJid(number: string): string {
   number = number.replace(/:\d+/, '');
+
+  if (isBsuid(number)) {
+    return number.split('@')[0];
+  }
 
   if (
     number.includes('@g.us') ||
