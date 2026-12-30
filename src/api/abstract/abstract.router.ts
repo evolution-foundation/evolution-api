@@ -1,4 +1,4 @@
-import { GetParticipant, GroupInvite } from '@api/dto/group.dto';
+import { FetchGroupsByParticipant, GetParticipant, GroupInvite } from '@api/dto/group.dto';
 import { InstanceDto } from '@api/dto/instance.dto';
 import { Logger } from '@config/logger.config';
 import { BadRequestException } from '@exceptions';
@@ -251,6 +251,36 @@ export abstract class RouterBroker {
           message,
         };
       });
+      logger.error([...message]);
+      throw new BadRequestException(...message);
+    }
+
+    return await execute(instance, ref);
+  }
+
+  public async participantQueryValidate<T>(args: DataValidate<T>) {
+    const { request, ClassRef, schema, execute } = args;
+
+    const query = request.query as unknown as FetchGroupsByParticipant;
+
+    if (!query?.participant || typeof query.participant !== 'string') {
+      throw new BadRequestException(
+        'The participant needs to be informed in the query',
+        'ex: "participant=5511999990001" or "participant=123456789012345@lid"',
+      );
+    }
+
+    const instance = request.params as unknown as InstanceDto;
+    const ref = new ClassRef();
+    Object.assign(ref, { participant: query.participant });
+
+    const v = validate(ref, schema);
+
+    if (!v.valid) {
+      const message = v.errors.map(({ property, stack, schema: errSchema }) => ({
+        property: property.replace('instance.', ''),
+        message: errSchema['description'] ? String(errSchema['description']) : stack.replace('instance.', ''),
+      }));
       logger.error([...message]);
       throw new BadRequestException(...message);
     }
