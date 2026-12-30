@@ -444,6 +444,32 @@ describe('ChatwootService bot contact', () => {
     expect(service.createBotMessage).not.toHaveBeenCalled();
   });
 
+  it('warns once while the QR code keeps failing, and again after a QR code is posted', async () => {
+    const { service } = botService();
+    const createBotQr = vi.spyOn(service, 'createBotQr').mockResolvedValue(undefined);
+    const qrError = () =>
+      service.createBotMessage.mock.calls.filter(([, text]) => text === i18next.t('cw.inbox.qrError'));
+
+    for (let i = 0; i < 3; i++) await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    expect(qrError()).toHaveLength(1);
+
+    createBotQr.mockResolvedValueOnce({ id: 2 });
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    expect(qrError()).toHaveLength(2);
+  });
+
+  it('warns again on a new init after the QR code failure was already reported', async () => {
+    const { service, waInstance } = botService();
+    vi.spyOn(service, 'createBotQr').mockResolvedValue(undefined);
+    waInstance.connectToWhatsapp.mockRejectedValue(new Error('connection failure'));
+
+    await service.eventWhatsapp('qrcode.updated', instance, qrEvent);
+    await service.receiveWebhook(instance, botMessage('/init'));
+
+    expect(service.createBotMessage).toHaveBeenCalledTimes(2);
+  });
+
   it('reopens the latest resolved bot conversation of the inbox to post the QR code', async () => {
     const { service, client } = buildService();
     vi.spyOn(service, 'findContact').mockResolvedValue({ id: 9, identifier: '123456' });

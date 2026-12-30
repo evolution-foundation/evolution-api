@@ -1667,6 +1667,7 @@ export class ChatwootService {
 
           if (state !== 'open') {
             const number = command.split(':')[1];
+            waInstance.qrErrorNotified = false;
             try {
               await waInstance.connectToWhatsapp(number);
             } catch (error) {
@@ -3041,7 +3042,9 @@ export class ChatwootService {
             `${instance.instanceName}.png`,
           );
 
-          if (!posted) {
+          if (posted) {
+            waInstance.qrErrorNotified = false;
+          } else {
             await this.notifyQrError(instance);
           }
         }
@@ -3056,8 +3059,14 @@ export class ChatwootService {
   }
 
   private async notifyQrError(instance: InstanceDto) {
-    if (!this.configService.get<Chatwoot>('CHATWOOT').BOT_CONTACT) {
+    const waInstance = this.waMonitor.waInstances[instance.instanceName];
+
+    if (!this.configService.get<Chatwoot>('CHATWOOT').BOT_CONTACT || waInstance?.qrErrorNotified) {
       return;
+    }
+
+    if (waInstance) {
+      waInstance.qrErrorNotified = true;
     }
 
     try {
