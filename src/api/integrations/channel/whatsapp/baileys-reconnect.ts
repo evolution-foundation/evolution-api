@@ -87,3 +87,22 @@ export class ReconnectCircuit {
     return 'retry';
   }
 }
+
+export type ReconnectFailureDecision =
+  | { action: 'retry'; delayMs: number }
+  | { action: 'stop'; reason: 'attemptLimit' | 'circuitOpen' };
+
+/**
+ * What to do when a reconnect attempt itself throws (for example `connectToWhatsapp` failing because the
+ * database or Redis was briefly unreachable while the auth state was loaded). No socket exists at that point and no
+ * further `close` event will arrive, so without another attempt the instance stays dead while still reporting `open`.
+ * `attempt` counts the reconnects since the connection last opened, starting at 1.
+ */
+export function decideReconnectAfterFailure(circuit: ReconnectCircuit, attempt: number): ReconnectFailureDecision {
+  const verdict = circuit.allow(attempt);
+  if (verdict !== 'retry') {
+    return { action: 'stop', reason: verdict };
+  }
+
+  return { action: 'retry', delayMs: Math.min(FIRST_DELAY_MS * 2 ** Math.max(attempt - 1, 0), MAX_DELAY_MS) };
+}
