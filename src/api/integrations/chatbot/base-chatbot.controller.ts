@@ -807,6 +807,10 @@ export abstract class BaseChatbotController<BotType = any, BotData extends BaseC
       // Find a bot for this message
       let findBot: any = await this.findBotTrigger(this.botRepository, content, instance, session);
 
+      // Typebot sessions can start through the API without an enabled trigger.
+      // Stop here so a disabled session bot cannot be selected again as the fallback.
+      if (session && findBot?.enabled === false && this.integrationName !== 'Typebot') return;
+
       // If no bot is found, try to use fallback
       if (!findBot) {
         const fallback = await this.settingsRepository.findFirst({
