@@ -154,10 +154,10 @@ describe('link preview', () => {
   const text = `see ${url}.`;
   const page = { url, title: 'Example', description: 'Example page', images: [] as string[] };
 
-  async function sendText(data: Record<string, unknown> = {}) {
+  async function sendText(data: Record<string, unknown> = {}, baileys: Record<string, unknown> = {}) {
     const service = fakeService();
     service.whatsappNumber = async () => [{ exists: true, jid: jid(1) }];
-    service.configService = { get: () => ({ ENABLED: false, SAVE_DATA: {} }) };
+    service.configService = { get: (key: string) => (key === 'BAILEYS' ? baileys : { ENABLED: false, SAVE_DATA: {} }) };
     service.localWebhook = { enabled: false };
     service.prepareMessage = (msg: unknown) => msg;
     service.sendDataWebhook = vi.fn();
@@ -222,6 +222,18 @@ describe('link preview', () => {
     const { resolveDNSHost } = vi.mocked(getLinkPreview).mock.calls[0][1] as any;
     await expect(resolveDNSHost('http://169.254.169.254/latest/meta-data/')).rejects.toMatchObject({ status: 400 });
     await expect(resolveDNSHost('http://localhost/')).rejects.toMatchObject({ status: 400 });
+  });
+
+  it.each([
+    { configured: undefined, sent: 'googlebot' },
+    { configured: 'WhatsApp/2.23.20.0', sent: 'WhatsApp/2.23.20.0' },
+  ])('fetches the page with the configured User-Agent ($configured)', async ({ configured, sent }) => {
+    await sendText({}, { LINK_PREVIEW_USER_AGENT: configured });
+
+    expect(vi.mocked(getLinkPreview).mock.calls[0][1]).toMatchObject({
+      headers: { 'user-agent': sent },
+      resolveDNSHost: expect.any(Function),
+    });
   });
 
   it('sends the text without a preview when the page has none', async () => {
