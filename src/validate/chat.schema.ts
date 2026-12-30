@@ -54,6 +54,10 @@ export const readMessageSchema: JSONSchema7 = {
           id: { type: 'string' },
           fromMe: { type: 'boolean', enum: [true, false] },
           remoteJid: { type: 'string' },
+          participant: {
+            type: ['string', 'null'],
+            description: 'Sender of a group message: `key.participant` in the `messages.upsert` webhook.',
+          },
         },
         required: ['id', 'fromMe', 'remoteJid'],
         ...isNotEmpty('id', 'remoteJid'),
@@ -76,6 +80,10 @@ export const markMessageAsPlayedSchema: JSONSchema7 = {
           id: { type: 'string' },
           fromMe: { type: 'boolean', enum: [true, false] },
           remoteJid: { type: 'string' },
+          participant: {
+            type: ['string', 'null'],
+            description: 'Sender of a group message: `key.participant` in the `messages.upsert` webhook.',
+          },
         },
         required: ['id', 'fromMe', 'remoteJid'],
         ...isNotEmpty('id', 'remoteJid'),

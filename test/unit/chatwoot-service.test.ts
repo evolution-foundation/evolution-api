@@ -528,6 +528,37 @@ describe('ChatwootService bot contact', () => {
   });
 });
 
+describe('ChatwootService read receipts', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('tells who sent the group message when an answer from Chatwoot marks it as read', async () => {
+    const { service, waInstance } = buildService();
+    const group = '120363000000000001@g.us';
+    const key = { id: 'G-1', fromMe: false, remoteJid: group, participant: phoneJid };
+    const markMessageAsRead = vi.fn();
+    Object.assign(waInstance, { textMessage: vi.fn(async () => ({ key: { id: 'OUT-1' } })), markMessageAsRead });
+    vi.spyOn(service, 'updateChatwootMessageId').mockResolvedValue(undefined);
+    const config = service.configService.get('CHATWOOT');
+    vi.spyOn(service.configService, 'get').mockReturnValue({ ...config, MESSAGE_READ: true });
+    service.prismaRepository.message.findFirst.mockResolvedValue({ key, chatwootIsRead: false });
+    service.prismaRepository.message.updateMany = vi.fn();
+
+    await service.receiveWebhook(instance, {
+      event: 'message_created',
+      message_type: 'outgoing',
+      content: 'oi',
+      conversation: {
+        id: 1,
+        meta: { sender: { identifier: group } },
+        messages: [{ content: 'oi', attachments: [] }],
+      },
+      inbox: { id: 7, name: 'evolution' },
+    });
+
+    expect(markMessageAsRead.mock.calls).toEqual([[{ readMessages: [key] }]]);
+  });
+});
+
 describe('ChatwootService.eventWhatsapp, templates, buttons and button replies', () => {
   // What reaches Chatwoot for a message: the content createMessage() gets, or undefined when it is dropped.
   const contentFor = async (message: Record<string, unknown>, messageType: string) => {

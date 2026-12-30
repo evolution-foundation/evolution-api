@@ -54,6 +54,12 @@ describe('readMessageSchema', () => {
     expect(validate({ readMessages: [ok] }, readMessageSchema).valid).toBe(true);
   });
 
+  it('accepts the participant of a group message, and the null some clients send for the others', () => {
+    for (const participant of ['5511988888888@s.whatsapp.net', null]) {
+      expect(validate({ readMessages: [{ ...ok, participant }] }, readMessageSchema).valid).toBe(true);
+    }
+  });
+
   // Known gap: isNotEmpty() puts minLength behind an `if` on propertyNames, which only
   // matches when every key of the item is in the enum. With fromMe present the check is
   // skipped, so an empty id is accepted. it.fails keeps this visible until the schema is fixed.

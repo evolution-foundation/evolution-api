@@ -4669,12 +4669,16 @@ export class BaileysStartupService extends ChannelStartupService {
     return onWhatsapp;
   }
 
+  private receiptKey({ remoteJid, fromMe, id, participant }: ReadMessageDto['readMessages'][number]) {
+    return { remoteJid, fromMe, id, ...(isJidGroup(remoteJid) && participant ? { participant } : {}) };
+  }
+
   public async markMessageAsRead(data: ReadMessageDto) {
     try {
       const keys: proto.IMessageKey[] = [];
       data.readMessages.forEach((read) => {
         if (!isJidBroadcast(read.remoteJid) && !isJidNewsletter(read.remoteJid)) {
-          keys.push({ remoteJid: read.remoteJid, fromMe: read.fromMe, id: read.id });
+          keys.push(this.receiptKey(read));
         }
       });
       await this.client.readMessages(keys);
@@ -4689,7 +4693,7 @@ export class BaileysStartupService extends ChannelStartupService {
       const keys: proto.IMessageKey[] = [];
       data.playedMessages.forEach((played) => {
         if (isJidGroup(played.remoteJid) || isPnUser(played.remoteJid)) {
-          keys.push({ remoteJid: played.remoteJid, fromMe: played.fromMe, id: played.id });
+          keys.push(this.receiptKey(played));
         }
       });
       // Baileys exposes sendReceipts(keys, type) where type='played' triggers the

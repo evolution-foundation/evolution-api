@@ -996,6 +996,28 @@ describe('BaileysStartupService contract', () => {
       );
     });
 
+    it.each([
+      ['markMessageAsRead', 'readMessages', 'readMessages'],
+      ['markMessageAsPlayed', 'playedMessages', 'sendReceipts'],
+    ])('%s tells WhatsApp who sent the group message', async (method, field, socketMethod) => {
+      socket.sendReceipts = vi.fn(async () => undefined);
+
+      await service[method]({ [field]: [{ id: 'G-1', fromMe: false, remoteJid: group, participant: jid }] });
+
+      expect(socket[socketMethod]).toHaveBeenCalledTimes(1);
+      expect(socket[socketMethod].mock.calls[0][0]).toEqual([
+        { id: 'G-1', fromMe: false, remoteJid: group, participant: jid },
+      ]);
+    });
+
+    it('does not add a participant to the read receipt of a one-to-one message', async () => {
+      await service.markMessageAsRead({
+        readMessages: [{ id: 'P-1', fromMe: false, remoteJid: jid, participant: jid }],
+      });
+
+      expect(socket.readMessages.mock.calls).toEqual([[[{ id: 'P-1', fromMe: false, remoteJid: jid }]]]);
+    });
+
     it('stores the error status of an outgoing message and marks it failed in Chatwoot', async () => {
       const stored = { id: 'row-9', key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, chatwootMessageId: 55 };
       queryRawRef.current.mockResolvedValue([stored]);
