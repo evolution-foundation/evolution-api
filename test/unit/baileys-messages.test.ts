@@ -124,6 +124,35 @@ describe('BaileysStartupService.prepareMessage', () => {
     expect(raw.messageType).toBe('conversation');
     expect(raw.message).toEqual({ conversation: 'oi' });
   });
+
+  it('keeps the quote of a text reply in the top-level contextInfo', () => {
+    const service = fakeService(BaileysStartupService.prototype);
+    const quotedAuthor = ['5511', '900000002', '@', 's.whatsapp.net'].join('');
+    const raw = service.prepareMessage({
+      key: { id: 'REPLY1', remoteJid, fromMe: false },
+      message: {
+        messageContextInfo: { messageSecret: 'c2VjcmV0' },
+        extendedTextMessage: {
+          text: 'sim, pode ser',
+          contextInfo: {
+            stanzaId: 'QUOTED1',
+            participant: quotedAuthor,
+            quotedMessage: { extendedTextMessage: { text: 'amanhã às 10?' } },
+            externalAdReply: { title: 'ad', thumbnailUrl: 'https://cdn.example.com/ad.jpg' },
+          },
+        },
+      },
+      messageTimestamp: 1_700_000_000,
+    });
+
+    expect(raw.messageType).toBe('conversation');
+    expect(raw.message.conversation).toBe('sim, pode ser');
+    expect(raw.contextInfo).toEqual({
+      messageSecret: 'c2VjcmV0',
+      stanzaId: 'QUOTED1',
+      quotedMessage: { conversation: 'amanhã às 10?' },
+    });
+  });
 });
 
 describe('sticker animation', () => {

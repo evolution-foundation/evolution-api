@@ -6032,6 +6032,10 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     if (messageRaw.message.extendedTextMessage) {
+      const { stanzaId, quotedMessage } = messageRaw.message.extendedTextMessage.contextInfo ?? {};
+      if (stanzaId) {
+        messageRaw.contextInfo = { ...messageRaw.contextInfo, stanzaId, quotedMessage };
+      }
       messageRaw.messageType = 'conversation';
       messageRaw.message.conversation = messageRaw.message.extendedTextMessage.text;
       delete messageRaw.message.extendedTextMessage;

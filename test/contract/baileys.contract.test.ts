@@ -1008,10 +1008,7 @@ describe('BaileysStartupService contract', () => {
     });
   });
 
-  // Known bug: prepareMessage() flattens extendedTextMessage into `conversation` and deletes it,
-  // so the reply's contextInfo (quotedMessage) never reaches the payload. it.fails keeps the
-  // gap visible without failing CI; it must become a plain `it` when the payload is fixed.
-  it.fails('keeps the quoted message of a reply in the emitted payload', async () => {
+  it('keeps the quoted message of a reply in the emitted payload', async () => {
     const key = { id: 'IN-2', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false };
     await socket.emitEvents({
       'messages.upsert': {
@@ -1044,6 +1041,7 @@ describe('BaileysStartupService contract', () => {
           messageType: 'conversation',
           message: expect.objectContaining({ conversation: 'resposta' }),
           contextInfo: expect.objectContaining({
+            stanzaId: 'ORIG-1',
             quotedMessage: expect.objectContaining({ conversation: 'pergunta original' }),
           }),
         }),

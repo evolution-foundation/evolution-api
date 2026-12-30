@@ -44,7 +44,10 @@ function fakeClient() {
 
 function buildService() {
   const client = fakeClient();
-  const waInstance = { profilePicture: vi.fn(async () => ({ profilePictureUrl: null })) };
+  const waInstance = {
+    instanceId: instance.instanceId,
+    profilePicture: vi.fn(async () => ({ profilePictureUrl: null })),
+  };
   const service: any = new ChatwootService(
     { waInstances: { [instance.instanceName]: waInstance } } as any,
     new ConfigService(),
@@ -209,6 +212,25 @@ describe('ChatwootService.eventWhatsapp', () => {
     });
 
     expect(createMessage).not.toHaveBeenCalled();
+  });
+
+  it('looks the quoted message up only in the instance that received the reply', async () => {
+    const { service } = buildService();
+    vi.spyOn(service, 'createConversation').mockResolvedValue(42);
+    vi.spyOn(service, 'isImportHistoryAvailable').mockReturnValue(false);
+    vi.spyOn(service, 'createMessage').mockResolvedValue({ id: 1 });
+
+    await service.eventWhatsapp('messages.upsert', instance, {
+      key: { id: 'REPLY-1', remoteJid: phoneJid, fromMe: false },
+      pushName: 'Maria',
+      message: { conversation: 'sim, pode ser' },
+      messageType: 'conversation',
+      contextInfo: { stanzaId: 'QUOTED-1', quotedMessage: { conversation: 'amanhã às 10?' } },
+    });
+
+    expect(service.prismaRepository.message.findFirst).toHaveBeenCalledWith({
+      where: expect.objectContaining({ instanceId: instance.instanceId }),
+    });
   });
 });
 
