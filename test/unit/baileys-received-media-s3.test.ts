@@ -192,6 +192,16 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     );
   });
 
+  it('does not let a dot segment climb out of its place in the object key', async () => {
+    const service = fakeService();
+    const message: WAMessage = { ...audio, key: { ...audio.key, id: '..' } };
+    service.getBase64FromMediaMessage.mockResolvedValueOnce(downloaded('..'));
+
+    await service.uploadReceivedMediaToS3(message, raw(message));
+
+    expect(s3.uploadFile.mock.calls[0][0]).toBe(['instance-id', remoteJid, '_', 'audio', '_'].join('/'));
+  });
+
   it('uses the same object key when the same message is delivered again', async () => {
     vi.useFakeTimers();
     const service = fakeService();
@@ -269,6 +279,22 @@ describe('BaileysStartupService.uploadReceivedMediaToS3', () => {
     const [{ data }] = service.prismaRepository.message.update.mock.calls[0];
     expect(data.message).not.toHaveProperty('base64');
     expect(data.message.mediaUrl).toBe('https://s3.example/bucket/object');
+  });
+
+  it('logs an upload that fails after the timeout', async () => {
+    vi.useFakeTimers();
+    const service = fakeService();
+    let failUpload: (error: Error) => void = () => undefined;
+    s3.uploadFile.mockReturnValueOnce(new Promise((_, reject) => (failUpload = reject)));
+
+    const pending = service.uploadReceivedMediaToS3(audio, raw(audio), 'message-id');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await pending;
+    failUpload(new Error('bucket down'));
+    await vi.runAllTimersAsync();
+
+    expect(service.logger.error).toHaveBeenCalledTimes(2);
+    expect(service.logger.error.mock.calls[1][0]).toContain('bucket down');
   });
 
   it('skips a video when S3_SAVE_VIDEO is off and lets the caller go on', async () => {

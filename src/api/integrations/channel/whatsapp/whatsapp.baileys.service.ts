@@ -198,10 +198,12 @@ const toS3KeySegment = (value: string | null | undefined) =>
     .replace(/[/\\]/g, '_')
     .replace(/^\.+$/, '_');
 
+class TimeoutError extends Error {}
+
 const withTimeout = <T>(task: Promise<T>, ms: number, label: string): Promise<T> => {
   let timer: NodeJS.Timeout;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    timer = setTimeout(() => reject(new TimeoutError(`${label} timed out after ${ms}ms`)), ms);
   });
   return Promise.race([task, timeout]).finally(() => clearTimeout(timer));
 };
@@ -4850,18 +4852,22 @@ export class BaileysStartupService extends ChannelStartupService {
     messageRaw: MediaMessagePayload,
     storedMessageId?: string,
   ): Promise<void> {
+    const upload = this.storeMediaInS3(message, { ...messageRaw, message: { ...messageRaw.message } }, storedMessageId);
+
     try {
-      const mediaUrl = await withTimeout(
-        this.storeMediaInS3(message, { ...messageRaw, message: { ...messageRaw.message } }, storedMessageId),
-        S3_MEDIA_TIMEOUT_MS,
-        'S3 media upload',
-      );
+      const mediaUrl = await withTimeout(upload, S3_MEDIA_TIMEOUT_MS, 'S3 media upload');
 
       if (mediaUrl) {
         messageRaw.message.mediaUrl = mediaUrl;
       }
     } catch (error) {
       this.logger.error(['Error on upload file to minio', error?.message, error?.stack]);
+
+      if (error instanceof TimeoutError) {
+        upload.catch((late) =>
+          this.logger.error(['Error on upload file to minio after timeout', late?.message, late?.stack]),
+        );
+      }
     }
   }
 
