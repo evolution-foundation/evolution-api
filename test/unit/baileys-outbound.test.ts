@@ -80,6 +80,60 @@ function fakeService() {
   return service;
 }
 
+describe('Baileys status recipients', () => {
+  const me = jid(99);
+  const lid = '12345@lid';
+
+  async function sendStatus(recipients: string[], allContacts = false) {
+    const service = fakeService();
+    service.client.user = { id: me.replace('@', ':3@'), lid: '12345:3@lid' };
+    service.client.sendMessage = vi.fn().mockResolvedValue({ key: { id: 'status-id' } });
+    service.prismaRepository = {
+      contact: {
+        findMany: async () => [
+          ...recipients.map((remoteJid) => ({ remoteJid, pushName: 'Contact' })),
+          { remoteJid: jid(98), pushName: null },
+        ],
+      },
+    };
+    const status = await service.formatStatusMessage({
+      type: 'text',
+      content: 'Hello',
+      backgroundColor: '#008000',
+      font: 1,
+      allContacts,
+      statusJidList: allContacts ? undefined : recipients,
+    });
+    await service.sendMessage('status@broadcast', { status });
+    return service.client.sendMessage.mock.calls.map(([, , options]) => options.statusJidList) as string[][];
+  }
+
+  it('includes the sender once across batches without changing the requested list', async () => {
+    const recipients = Array.from({ length: 25 }, (_, i) => jid(i));
+    const original = [...recipients];
+    const batches = await sendStatus(recipients);
+    expect(recipients).toEqual(original);
+    expect(batches.map((batch) => batch.length)).toEqual([10, 10, 6]);
+    expect(batches.flat().sort()).toEqual([...original, me].sort());
+  });
+
+  it('includes the sender alongside named contacts for allContacts', async () => {
+    expect((await sendStatus([jid(1)], true)).flat().sort()).toEqual([jid(1), me].sort());
+  });
+
+  it.each([me, lid])('normalizes an existing sender %s without adding another copy', async (address) => {
+    expect(await sendStatus([jid(1), address.replace('@', ':3@')])).toEqual([[jid(1), address]]);
+  });
+
+  it('keeps just one sender when both addresses are listed', async () => {
+    expect(await sendStatus([me, jid(1), lid])).toEqual([[me, jid(1)]]);
+  });
+
+  it('does not send only to the sender when no contacts qualify', async () => {
+    expect(await sendStatus([], true)).toEqual([]);
+  });
+});
+
 describe('Baileys media downloads', () => {
   it('does not let Baileys download a document from an internal address', async () => {
     const listener = await startListener();

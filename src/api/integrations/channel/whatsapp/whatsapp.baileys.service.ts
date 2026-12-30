@@ -2805,6 +2805,21 @@ export class BaileysStartupService extends ChannelStartupService {
         jidList = message['status'].option.statusJidList;
       }
 
+      // Baileys uses only statusJidList to reach the sender's other devices.
+      const ownJid = jidNormalizedUser(this.client.user?.id || this.instance.wuid);
+      const ownLid = jidNormalizedUser(this.client.user?.lid);
+      if (jidList.length && (ownJid || ownLid)) {
+        let included = false;
+        jidList = jidList.flatMap((jid: string) => {
+          const normalized = jidNormalizedUser(jid);
+          if (!normalized || (normalized !== ownJid && normalized !== ownLid)) return [jid];
+          if (included) return [];
+          included = true;
+          return [normalized];
+        });
+        if (!included) jidList.push(ownJid || ownLid);
+      }
+
       const batchSize = 10;
 
       const batches = Array.from({ length: Math.ceil(jidList.length / batchSize) }, (_, i) =>
