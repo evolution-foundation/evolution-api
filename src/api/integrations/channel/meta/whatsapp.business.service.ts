@@ -29,6 +29,7 @@ import { normalizeFileName } from '@utils/normalizeSendMessageOptions';
 import { publicHttpAgents } from '@utils/outboundAddress';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
+import { buildContactVCard, stripVCardLineBreaks } from '@utils/vcard';
 import axios from 'axios';
 import { arrayUnique, isURL } from 'class-validator';
 import EventEmitter2 from 'eventemitter2';
@@ -399,48 +400,32 @@ export class BusinessStartupService extends ChannelStartupService {
     const message = received.messages[0];
     let content: any = {};
 
-    const vcard = (contact: any) => {
-      let result =
-        'BEGIN:VCARD\n' +
-        'VERSION:3.0\n' +
-        `N:${contact.name.formatted_name}\n` +
-        `FN:${contact.name.formatted_name}\n`;
-
-      if (contact.org) {
-        result += `ORG:${contact.org.company};\n`;
-      }
-
-      if (contact.emails) {
-        result += `EMAIL:${contact.emails[0].email}\n`;
-      }
-
-      if (contact.urls) {
-        result += `URL:${contact.urls[0].url}\n`;
-      }
-
-      if (!contact.phones[0]?.wa_id) {
-        contact.phones[0].wa_id = createJid(contact.phones[0].phone);
-      }
-
-      result +=
-        `item1.TEL;waid=${contact.phones[0]?.wa_id}:${contact.phones[0].phone}\n` +
-        'item1.X-ABLabel:Celular\n' +
-        'END:VCARD';
-
-      return result;
-    };
+    const vcard = (contact: any) =>
+      buildContactVCard({
+        fullName: contact.name.formatted_name,
+        firstName: contact.name.first_name,
+        lastName: contact.name.last_name,
+        middleName: contact.name.middle_name,
+        prefix: contact.name.prefix,
+        suffix: contact.name.suffix,
+        organization: contact.org?.company,
+        email: contact.emails?.[0]?.email,
+        url: contact.urls?.[0]?.url,
+        wuid: contact.phones?.[0]?.wa_id || createJid(contact.phones[0].phone),
+        phoneNumber: contact.phones[0].phone,
+      });
 
     if (message.contacts.length === 1) {
       content.contactMessage = {
-        displayName: message.contacts[0].name.formatted_name,
+        displayName: stripVCardLineBreaks(message.contacts[0].name.formatted_name),
         vcard: vcard(message.contacts[0]),
       };
     } else {
       content.contactsArrayMessage = {
-        displayName: `${message.length} contacts`,
-        contacts: message.map((contact) => {
+        displayName: `${message.contacts.length} contacts`,
+        contacts: message.contacts.map((contact) => {
           return {
-            displayName: contact.name.formatted_name,
+            displayName: stripVCardLineBreaks(contact.name.formatted_name),
             vcard: vcard(contact),
           };
         }),
@@ -1712,33 +1697,12 @@ export class BusinessStartupService extends ChannelStartupService {
   public async contactMessage(data: SendContactDto) {
     const message: any = {};
 
-    const vcard = (contact: ContactMessage) => {
-      let result = 'BEGIN:VCARD\n' + 'VERSION:3.0\n' + `N:${contact.fullName}\n` + `FN:${contact.fullName}\n`;
-
-      if (contact.organization) {
-        result += `ORG:${contact.organization};\n`;
-      }
-
-      if (contact.email) {
-        result += `EMAIL:${contact.email}\n`;
-      }
-
-      if (contact.url) {
-        result += `URL:${contact.url}\n`;
-      }
-
-      if (!contact.wuid) {
-        contact.wuid = createJid(contact.phoneNumber);
-      }
-
-      result += `item1.TEL;waid=${contact.wuid}:${contact.phoneNumber}\n` + 'item1.X-ABLabel:Celular\n' + 'END:VCARD';
-
-      return result;
-    };
+    const vcard = (contact: ContactMessage) =>
+      buildContactVCard({ ...contact, wuid: contact.wuid || createJid(contact.phoneNumber) });
 
     if (data.contact.length === 1) {
       message.contact = {
-        displayName: data.contact[0].fullName,
+        displayName: stripVCardLineBreaks(data.contact[0].fullName),
         vcard: vcard(data.contact[0]),
       };
     } else {
@@ -1746,7 +1710,7 @@ export class BusinessStartupService extends ChannelStartupService {
         displayName: `${data.contact.length} contacts`,
         contacts: data.contact.map((contact) => {
           return {
-            displayName: contact.fullName,
+            displayName: stripVCardLineBreaks(contact.fullName),
             vcard: vcard(contact),
           };
         }),
@@ -1756,8 +1720,32 @@ export class BusinessStartupService extends ChannelStartupService {
       data.number,
       {
         contacts: data.contact.map((contact) => {
+          // Meta requires formatted_name plus at least one structured name
+          // part. Forward every part the caller supplied; only when none was
+          // supplied fall back to the full name as first_name, otherwise a
+          // supplied lastName would be saved next to the whole full name.
+          // (The Cloud API contacts object has no note field, so `note`
+          // only travels in the vCard on the Baileys path.)
+          const hasStructuredName = [
+            contact.firstName,
+            contact.lastName,
+            contact.middleName,
+            contact.prefix,
+            contact.suffix,
+          ].some((part) => part !== undefined && part !== '');
           return {
-            name: { formatted_name: contact.fullName, first_name: contact.fullName },
+            name: {
+              formatted_name: contact.fullName,
+              ...(hasStructuredName
+                ? {
+                    ...(contact.firstName ? { first_name: contact.firstName } : {}),
+                    ...(contact.lastName ? { last_name: contact.lastName } : {}),
+                    ...(contact.middleName ? { middle_name: contact.middleName } : {}),
+                    ...(contact.prefix ? { prefix: contact.prefix } : {}),
+                    ...(contact.suffix ? { suffix: contact.suffix } : {}),
+                  }
+                : { first_name: contact.fullName }),
+            },
             phones: [{ phone: contact.phoneNumber }],
             urls: [{ url: contact.url }],
             emails: [{ email: contact.email }],

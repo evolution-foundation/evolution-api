@@ -155,12 +155,33 @@ export class SendListDto extends Metadata {
 }
 
 export class ContactMessage {
+  /** Display name shown on the contact card (vCard `FN`). Required. */
   fullName: string;
+  /**
+   * Given name (vCard `N` given-name component). Optional; when any of the
+   * structured name parts is sent, `N` is built from them, otherwise
+   * `fullName` is used as the given name.
+   */
+  firstName?: string;
+  /** Family name (vCard `N` family-name component). Optional. */
+  lastName?: string;
+  /** Additional/middle name (vCard `N` additional-names component). Optional. */
+  middleName?: string;
+  /** Name prefix, e.g. "Dr." (vCard `N` prefixes component). Optional. */
+  prefix?: string;
+  /** Name suffix, e.g. "Jr." (vCard `N` suffixes component). Optional. */
+  suffix?: string;
   wuid: string;
   phoneNumber: string;
   organization?: string;
   email?: string;
   url?: string;
+  /**
+   * Free-text note (vCard `NOTE`). Optional. Only carried in the vCard
+   * (Baileys path); the WhatsApp Cloud API contacts object has no note
+   * field, so it is not sent on that path.
+   */
+  note?: string;
 }
 
 export class SendTemplateDto extends Metadata {

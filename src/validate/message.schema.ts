@@ -279,6 +279,11 @@ export const contactMessageSchema: JSONSchema7 = {
         type: 'object',
         properties: {
           fullName: { type: 'string' },
+          firstName: { type: 'string' },
+          lastName: { type: 'string' },
+          middleName: { type: 'string' },
+          prefix: { type: 'string' },
+          suffix: { type: 'string' },
           wuid: {
             type: 'string',
             minLength: 10,
@@ -289,6 +294,7 @@ export const contactMessageSchema: JSONSchema7 = {
           organization: { type: 'string' },
           email: { type: 'string' },
           url: { type: 'string' },
+          note: { type: 'string' },
         },
         required: ['fullName', 'phoneNumber'],
         ...isNotEmpty('fullName'),
