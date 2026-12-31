@@ -82,10 +82,25 @@ describe('parseParticipant', () => {
     ['another JID domain', `${phone}@c.us`],
     ['unexpected characters', `${phone}/../x`],
     ['too many digits', `${phone}${phone}`],
+    ['repeated separators', '5511--987654321'],
+    ['misplaced parentheses', '+55 )11( 98765-4321'],
+    ['unbalanced parentheses', '+55 (11)) 98765-4321'],
+    ['trailing separator', `${phone}-`],
     ['a non-string', 5511987654321],
     ['null', null],
   ])('returns null for %s', (_name, value) => {
     expect(parseParticipant(value)).toBeNull();
+  });
+
+  it.each([
+    ['Mexico', ['52', '1', '5512345678'].join(''), ['52', '5512345678'].join('')],
+    ['Argentina', ['54', '9', '1112345678'].join(''), ['54', '1112345678'].join('')],
+  ])('adds the canonical %s variant without the extra mobile digit', (_name, input, canonical) => {
+    const candidates = parseParticipant(input);
+
+    expect(candidates).not.toBeNull();
+    expect(candidates.phones.has(input)).toBe(true);
+    expect(candidates.phones.has(canonical)).toBe(true);
   });
 });
 
@@ -117,6 +132,26 @@ describe('matchGroupsByParticipant', () => {
 
     expect(byFullPhone).toEqual([{ id: groupJid, subject: 'Equipe' }]);
     expect(byNumberWithoutNine).toEqual([{ id: groupJid, subject: 'Equipe' }]);
+  });
+
+  it('matches Mexican and Argentinian mobile numbers listing the canonical number without the extra digit', () => {
+    const mexico = ['52', '1', '5512345678'].join('');
+    const mexicoCanonical = ['52', '5512345678'].join('');
+    const argentina = ['54', '9', '1112345678'].join('');
+    const argentinaCanonical = ['54', '1112345678'].join('');
+
+    expect(
+      matchGroupsByParticipant(
+        [{ id: groupJid, subject: 'Mexico', participants: [{ id: `${mexicoCanonical}@s.whatsapp.net` }] }],
+        parseParticipant(mexico),
+      ),
+    ).toEqual([{ id: groupJid, subject: 'Mexico' }]);
+    expect(
+      matchGroupsByParticipant(
+        [{ id: otherGroupJid, subject: 'Argentina', participants: [{ id: `${argentinaCanonical}@s.whatsapp.net` }] }],
+        parseParticipant(argentina),
+      ),
+    ).toEqual([{ id: otherGroupJid, subject: 'Argentina' }]);
   });
 
   it('never compares phone digits against LID digits', () => {
@@ -203,6 +238,7 @@ describe('addMappedIdentities', () => {
 
   it('keeps the candidates unchanged when the mapping fails or is absent', async () => {
     const candidates = parseParticipant(phone);
+    const onFailure = vi.fn();
     const mapping = {
       getLIDForPN: vi.fn(async () => {
         throw new Error('mapping unavailable');
@@ -212,10 +248,29 @@ describe('addMappedIdentities', () => {
       }),
     };
 
-    await expect(addMappedIdentities(candidates, mapping)).resolves.toBeUndefined();
+    await expect(addMappedIdentities(candidates, mapping, onFailure)).resolves.toBeUndefined();
     expect([...candidates.phones].sort()).toEqual([phone, phoneWithoutNine].sort());
     expect(candidates.lids.size).toBe(0);
+    expect(onFailure).toHaveBeenCalledWith('getLIDForPN', expect.any(Error));
 
     await expect(addMappedIdentities(candidates, undefined)).resolves.toBeUndefined();
+  });
+
+  it('reports a getPNForLID failure through the callback', async () => {
+    const candidates = parseParticipant(lid);
+    const onFailure = vi.fn();
+
+    await addMappedIdentities(
+      candidates,
+      {
+        getLIDForPN: vi.fn(async () => null),
+        getPNForLID: vi.fn(async () => {
+          throw new Error('mapping unavailable');
+        }),
+      },
+      onFailure,
+    );
+
+    expect(onFailure).toHaveBeenCalledWith('getPNForLID', expect.any(Error));
   });
 });

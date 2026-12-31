@@ -93,6 +93,7 @@ describe('groupParticipantQuerySchema', () => {
     phone,
     `+${phone}`,
     '+55 (11) 98765-4321',
+    '+55 11 98765-4321',
     '(11) 98765-4321',
     `${phone}@s.whatsapp.net`,
     `${phone}:4@s.whatsapp.net`,
@@ -112,6 +113,10 @@ describe('groupParticipantQuerySchema', () => {
     ['another JID domain', { participant: `${phone}@c.us` }],
     ['unexpected characters', { participant: `${phone}/../x` }],
     ['too many digits', { participant: `${phone}${phone}` }],
+    ['repeated separators', { participant: '5511--987654321' }],
+    ['misplaced parentheses', { participant: '+55 )11( 98765-4321' }],
+    ['unbalanced parentheses', { participant: '+55 (11)) 98765-4321' }],
+    ['trailing separator', { participant: `${phone}-` }],
     ['a participant that is not a string', { participant: 5511987654321 }],
   ])('rejects %s', (_name, body) => {
     expect(validate(body, groupParticipantQuerySchema).valid).toBe(false);

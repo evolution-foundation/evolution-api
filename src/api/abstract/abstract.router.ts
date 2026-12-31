@@ -277,7 +277,7 @@ export abstract class RouterBroker {
     const v = validate(ref, schema);
 
     if (!v.valid) {
-      const message: any[] = v.errors.map(({ property, stack, schema }) => {
+      const message = v.errors.map(({ property, stack, schema }) => {
         let message: string;
         if (schema['description']) {
           message = schema['description'];

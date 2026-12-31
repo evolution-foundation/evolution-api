@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 const fetchGroupsByParticipant = vi.fn();
 
 vi.mock('@api/server.module', () => ({
-  groupController: { fetchGroupsByParticipant: (...args: any[]) => fetchGroupsByParticipant(...args) },
+  groupController: { fetchGroupsByParticipant: (...args: unknown[]) => fetchGroupsByParticipant(...args) },
 }));
 
 const phone = ['5511', '987654321'].join('');

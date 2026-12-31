@@ -5775,7 +5775,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
     // Capture the client once so the groups and the LID mapping always come from the same socket.
     const client = this.client;
-    if (!client?.groupFetchAllParticipating) {
+    if (this.stateConnection?.state !== 'open' || !client?.groupFetchAllParticipating || client.ws?.isOpen === false) {
       throw new BadRequestException('A instância não está conectada ao WhatsApp');
     }
 
@@ -5784,7 +5784,11 @@ export class BaileysStartupService extends ChannelStartupService {
       throw new BadRequestException('Não foi possível obter os grupos da instância no WhatsApp');
     }
 
-    await addMappedIdentities(candidates, client.signalRepository?.lidMapping);
+    await addMappedIdentities(candidates, client.signalRepository?.lidMapping, (operation, error) => {
+      this.logger.warn(
+        `fetchGroupsByParticipant: ${operation} failed (${(error as Error)?.message ?? String(error)}); using group metadata only`,
+      );
+    });
 
     return matchGroupsByParticipant(Object.values(allGroups), candidates);
   }

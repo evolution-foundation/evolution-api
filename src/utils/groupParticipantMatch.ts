@@ -31,7 +31,8 @@ export interface LidMappingResolver {
 
 const PHONE_DIGITS_RE = /^\d{7,17}$/;
 const LID_DIGITS_RE = /^\d{5,25}$/;
-const FORMATTED_PHONE_RE = /^[+\s().-]*(?:\d[\s().-]*){7,17}$/;
+const FORMATTED_PHONE_RE =
+  /^\+?(?:\d{7,17}|\d{1,3}[ .-]?\(\d{2,4}\)[ .-]?\d{4,5}[ .-]?\d{4}|\(\d{2,4}\)[ .-]?\d{4,5}[ .-]?\d{4}|\d{1,3}[ .-]\d{2,4}[ .-]\d{4,5}[ .-]?\d{4})$/;
 
 const stripDevice = (value: string) => value.replace(/:\d+$/, '');
 
@@ -92,6 +93,16 @@ function brazilianNinthDigitVariants(digits: string): string[] {
   return [];
 }
 
+// Mexico and Argentina mobile numbers may keep an extra mobile digit (1 for Mexico, 9 for Argentina)
+// that createJid removes to build the canonical JID. Keep both forms so group metadata matches.
+function mexicoArgentinaMobileVariants(digits: string): string[] {
+  if ((digits.startsWith('52') || digits.startsWith('54')) && digits.length === 13) {
+    return [digits.slice(0, 2) + digits.slice(3)];
+  }
+
+  return [];
+}
+
 function expandPhoneDigits(digits: string, allowBrazilianNational: boolean): Set<string> {
   const phones = new Set<string>([digits]);
 
@@ -107,6 +118,8 @@ function expandPhoneDigits(digits: string, allowBrazilianNational: boolean): Set
   if (digits.startsWith('55')) {
     brazilianNinthDigitVariants(digits).forEach((variant) => phones.add(variant));
   }
+
+  mexicoArgentinaMobileVariants(digits).forEach((variant) => phones.add(variant));
 
   return phones;
 }
@@ -138,9 +151,12 @@ export function parseParticipant(raw: unknown): ParticipantCandidates | null {
   };
 }
 
+export type LidMappingFailureHandler = (operation: 'getLIDForPN' | 'getPNForLID', error: unknown) => void;
+
 export async function addMappedIdentities(
   candidates: ParticipantCandidates,
   lidMapping?: LidMappingResolver | null,
+  onFailure?: LidMappingFailureHandler,
 ): Promise<void> {
   if (!lidMapping) return;
 
@@ -149,8 +165,9 @@ export async function addMappedIdentities(
       try {
         const lid = lidFromValue(await lidMapping.getLIDForPN(`${phone}@s.whatsapp.net`), true);
         if (lid) candidates.lids.add(lid);
-      } catch {
+      } catch (error) {
         // The participant metadata is still used as a fallback when the mapping is unavailable.
+        onFailure?.('getLIDForPN', error);
       }
     }
   }
@@ -162,8 +179,9 @@ export async function addMappedIdentities(
         if (digits) {
           expandPhoneDigits(digits, false).forEach((phone) => candidates.phones.add(phone));
         }
-      } catch {
+      } catch (error) {
         // The participant metadata is still used as a fallback when the mapping is unavailable.
+        onFailure?.('getPNForLID', error);
       }
     }
   }
