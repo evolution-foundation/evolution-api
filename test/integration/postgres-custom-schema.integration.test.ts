@@ -1,4 +1,5 @@
 import { execSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,7 @@ import { DATABASE_URI } from './env';
 vi.mock('@api/server.module', () => ({ waMonitor: {}, chatbotController: {}, eventManager: {} }));
 
 // The migrations and the app both take the schema from the connection URI, as in .env.example.
-const SCHEMA = 'evolution-custom';
+const SCHEMA = `evolution-custom-${randomUUID()}`;
 const uri = new URL(DATABASE_URI);
 uri.searchParams.set('schema', SCHEMA);
 
@@ -23,7 +24,6 @@ describe('tables in a schema other than public', () => {
 
   beforeAll(async () => {
     await db.connect();
-    await db.query(`DROP SCHEMA IF EXISTS ${db.escapeIdentifier(SCHEMA)} CASCADE`);
 
     vi.stubEnv('DATABASE_PROVIDER', 'postgresql');
     vi.stubEnv('DATABASE_CONNECTION_URI', uri.toString());

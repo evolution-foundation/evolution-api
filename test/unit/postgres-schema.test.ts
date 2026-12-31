@@ -29,6 +29,12 @@ describe('postgresTable', () => {
     );
   });
 
+  it('escapes a quote in the schema name', () => {
+    expect(postgresTable('Message', 'postgresql://user:pass@db:5432/evolution?schema=tenant%22a')).toBe(
+      '"tenant""a"."Message"',
+    );
+  });
+
   it('leaves the table unqualified without a schema parameter', () => {
     expect(postgresTable('Message', 'postgresql://user:pass@db:5432/evolution')).toBe('"Message"');
   });
