@@ -64,6 +64,23 @@ export const getParticipantsSchema: JSONSchema7 = {
   ...isNotEmpty('getParticipants'),
 };
 
+export const groupParticipantQuerySchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    participant: {
+      type: 'string',
+      minLength: 7,
+      maxLength: 80,
+      pattern:
+        '^\\s*(?:\\d{5,25}(?::\\d+)?@lid|\\d{7,17}(?::\\d+)?@s\\.whatsapp\\.net|\\+?(?:\\d{7,17}|\\d{1,3}[ .-]?\\(\\d{2,4}\\)[ .-]?\\d{4,5}[ .-]?\\d{4}|\\(\\d{2,4}\\)[ .-]?\\d{4,5}[ .-]?\\d{4}|\\d{1,3}[ .-]\\d{2,4}[ .-]\\d{4,5}[ .-]?\\d{4}))\\s*$',
+      description: 'O "participant" deve ser um número de telefone ou um LID válido',
+    },
+  },
+  required: ['participant'],
+  ...isNotEmpty('participant'),
+};
+
 export const groupSendInviteSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',

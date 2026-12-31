@@ -1,4 +1,4 @@
-import { GetParticipant, GroupInvite } from '@api/dto/group.dto';
+import { GetParticipant, GroupInvite, GroupParticipantQuery } from '@api/dto/group.dto';
 import { InstanceDto } from '@api/dto/instance.dto';
 import { Logger } from '@config/logger.config';
 import { BadRequestException } from '@exceptions';
@@ -240,6 +240,44 @@ export abstract class RouterBroker {
 
     if (!v.valid) {
       const message: any[] = v.errors.map(({ property, stack, schema }) => {
+        let message: string;
+        if (schema['description']) {
+          message = schema['description'];
+        } else {
+          message = stack.replace('instance.', '');
+        }
+        return {
+          property: property.replace('instance.', ''),
+          message,
+        };
+      });
+      logger.error([...message]);
+      throw new BadRequestException(...message);
+    }
+
+    return await execute(instance, ref);
+  }
+
+  public async groupParticipantQueryValidate<T>(args: DataValidate<T>) {
+    const { request, ClassRef, schema, execute } = args;
+
+    const query = request.query as unknown as Partial<GroupParticipantQuery>;
+
+    if (!query?.participant || typeof query.participant !== 'string') {
+      throw new BadRequestException(
+        'O parâmetro "participant" deve ser informado na query',
+        'ex: "participant=5511999990001" (número de telefone ou LID)',
+      );
+    }
+
+    const instance = request.params as unknown as InstanceDto;
+    const ref = new ClassRef();
+    Object.assign(ref, { participant: query.participant });
+
+    const v = validate(ref, schema);
+
+    if (!v.valid) {
+      const message = v.errors.map(({ property, stack, schema }) => {
         let message: string;
         if (schema['description']) {
           message = schema['description'];
