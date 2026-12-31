@@ -6,7 +6,7 @@ import { ChatwootService } from '@api/integrations/chatbot/chatwoot/services/cha
 import { DifyService } from '@api/integrations/chatbot/dify/services/dify.service';
 import { OpenaiService } from '@api/integrations/chatbot/openai/services/openai.service';
 import { TypebotService } from '@api/integrations/chatbot/typebot/services/typebot.service';
-import { PrismaRepository, Query } from '@api/repository/repository.service';
+import { postgresTable, PrismaRepository, Query } from '@api/repository/repository.service';
 import { eventManager, waMonitor } from '@api/server.module';
 import { Events, wa } from '@api/types/wa.types';
 import { Auth, Chatwoot, ConfigService, Database, HttpServer, Proxy } from '@config/env.config';
@@ -838,9 +838,9 @@ export class ChannelStartupService {
             "Message"."instanceId" AS "lastMessageInstanceId",
             "Message"."sessionId" AS "lastMessageSessionId",
             "Message"."status" AS "lastMessageStatus"
-          FROM "Message"
-          LEFT JOIN "Contact" ON "Contact"."remoteJid" = "Message"."key"->>'remoteJid' AND "Contact"."instanceId" = "Message"."instanceId"
-          LEFT JOIN "Chat" ON "Chat"."remoteJid" = "Message"."key"->>'remoteJid' AND "Chat"."instanceId" = "Message"."instanceId"
+          FROM ${Prisma.raw(postgresTable('Message'))}
+          LEFT JOIN ${Prisma.raw(postgresTable('Contact'))} ON "Contact"."remoteJid" = "Message"."key"->>'remoteJid' AND "Contact"."instanceId" = "Message"."instanceId"
+          LEFT JOIN ${Prisma.raw(postgresTable('Chat'))} ON "Chat"."remoteJid" = "Message"."key"->>'remoteJid' AND "Chat"."instanceId" = "Message"."instanceId"
           WHERE "Message"."instanceId" = ${this.instanceId}
           ${remoteJid ? Prisma.sql`AND "Message"."key"->>'remoteJid' = ${remoteJid}` : Prisma.sql``}
           ${timestampFilter}

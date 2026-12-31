@@ -1,4 +1,4 @@
-import { postgresSchemaFrom } from '@api/repository/repository.service';
+import { postgresSchemaFrom, postgresTable } from '@api/repository/repository.service';
 import { describe, expect, it } from 'vitest';
 
 describe('postgresSchemaFrom', () => {
@@ -19,5 +19,23 @@ describe('postgresSchemaFrom', () => {
 
   it('returns undefined for a value that is not a URL', () => {
     expect(postgresSchemaFrom('not a url')).toBeUndefined();
+  });
+});
+
+describe('postgresTable', () => {
+  it('names the schema of the connection string', () => {
+    expect(postgresTable('Message', 'postgresql://user:pass@db:5432/evolution?schema=evolution_api')).toBe(
+      '"evolution_api"."Message"',
+    );
+  });
+
+  it('escapes a quote in the schema name', () => {
+    expect(postgresTable('Message', 'postgresql://user:pass@db:5432/evolution?schema=tenant%22a')).toBe(
+      '"tenant""a"."Message"',
+    );
+  });
+
+  it('leaves the table unqualified without a schema parameter', () => {
+    expect(postgresTable('Message', 'postgresql://user:pass@db:5432/evolution')).toBe('"Message"');
   });
 });
