@@ -3,7 +3,7 @@ import { Options, Quoted, SendAudioDto, SendMediaDto, SendTextDto } from '@api/d
 import { ChatwootDto } from '@api/integrations/chatbot/chatwoot/dto/chatwoot.dto';
 import { postgresClient } from '@api/integrations/chatbot/chatwoot/libs/postgres.client';
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
-import { PrismaRepository } from '@api/repository/repository.service';
+import { postgresTable, PrismaRepository } from '@api/repository/repository.service';
 import { CacheService } from '@api/services/cache.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { Events } from '@api/types/wa.types';
@@ -19,7 +19,7 @@ import ChatwootClient, {
   inbox,
 } from '@figuro/chatwoot-sdk';
 import { request as chatwootRequest } from '@figuro/chatwoot-sdk/dist/core/request';
-import { Chatwoot as ChatwootModel, Contact as ContactModel, Message as MessageModel } from '@prisma/client';
+import { Chatwoot as ChatwootModel, Contact as ContactModel, Message as MessageModel, Prisma } from '@prisma/client';
 import i18next from '@utils/i18n';
 import { jsonPath } from '@utils/jsonPath';
 import { sendTelemetry } from '@utils/sendTelemetry';
@@ -1929,7 +1929,7 @@ export class ChatwootService {
     } else {
       // PostgreSQL version
       result = await this.prismaRepository.$executeRaw`
-        UPDATE "Message"
+        UPDATE ${Prisma.raw(postgresTable('Message'))}
         SET
           "chatwootMessageId" = ${chatwootMessageIds.messageId},
           "chatwootConversationId" = ${chatwootMessageIds.conversationId},
@@ -1967,7 +1967,7 @@ export class ChatwootService {
     } else {
       // PostgreSQL version
       messages = await this.prismaRepository.$queryRaw`
-        SELECT * FROM "Message"
+        SELECT * FROM ${Prisma.raw(postgresTable('Message'))}
         WHERE "instanceId" = ${instance.instanceId}
         AND "key"->>'id' = ${keyId}
         LIMIT 1

@@ -63,7 +63,7 @@ import {
 import { chatwootImport } from '@api/integrations/chatbot/chatwoot/utils/chatwoot-import-helper';
 import * as s3Service from '@api/integrations/storage/s3/libs/minio.server';
 import { ProviderFiles } from '@api/provider/sessions';
-import { PrismaRepository, Query } from '@api/repository/repository.service';
+import { postgresTable, PrismaRepository, Query } from '@api/repository/repository.service';
 import { chatbotController, waMonitor } from '@api/server.module';
 import { CacheService } from '@api/services/cache.service';
 import { ChannelStartupService } from '@api/services/channel.service';
@@ -881,7 +881,7 @@ export class BaileysStartupService extends ChannelStartupService {
       } else {
         // PostgreSQL version
         webMessageInfo = (await this.prismaRepository.$queryRaw`
-          SELECT * FROM "Message"
+          SELECT * FROM ${Prisma.raw(postgresTable('Message'))}
           WHERE "instanceId" = ${this.instanceId}
           AND "key"->>'id' = ${key.id}
           LIMIT 1
@@ -2085,7 +2085,7 @@ export class BaileysStartupService extends ChannelStartupService {
               `) as any[];
             } else {
               messages = (await this.prismaRepository.$queryRaw`
-                SELECT * FROM "Message"
+                SELECT * FROM ${Prisma.raw(postgresTable('Message'))}
                 WHERE "instanceId" = ${this.instanceId}
                 AND "key"->>'id' = ${searchId}
                 LIMIT 1
@@ -6127,7 +6127,7 @@ export class BaileysStartupService extends ChannelStartupService {
     } else {
       // PostgreSQL version
       result = await this.prismaRepository.$executeRaw`
-        UPDATE "Message"
+        UPDATE ${Prisma.raw(postgresTable('Message'))}
         SET "status" = ${status[4]}
         WHERE "instanceId" = ${this.instanceId}
         AND "key"->>'remoteJid' = ${remoteJid}
@@ -6165,7 +6165,7 @@ export class BaileysStartupService extends ChannelStartupService {
     } else {
       // PostgreSQL version
       unreadMessagesPromise = this.prismaRepository.$queryRaw`
-        SELECT COUNT(*)::int as count FROM "Message"
+        SELECT COUNT(*)::int as count FROM ${Prisma.raw(postgresTable('Message'))}
         WHERE "instanceId" = ${this.instanceId}
         AND "key"->>'remoteJid' = ${remoteJid}
         AND ("key"->>'fromMe')::boolean = false
@@ -6211,7 +6211,7 @@ export class BaileysStartupService extends ChannelStartupService {
     } else {
       // PostgreSQL version
       await this.prismaRepository.$executeRawUnsafe(
-        `INSERT INTO "Chat" ("id", "instanceId", "remoteJid", "labels", "createdAt", "updatedAt")
+        `INSERT INTO ${postgresTable('Chat')} ("id", "instanceId", "remoteJid", "labels", "createdAt", "updatedAt")
          VALUES ($4, $2, $3, to_jsonb(ARRAY[$1]::text[]), NOW(), NOW()) ON CONFLICT ("instanceId", "remoteJid")
        DO
         UPDATE
@@ -6257,7 +6257,7 @@ export class BaileysStartupService extends ChannelStartupService {
     } else {
       // PostgreSQL version
       await this.prismaRepository.$executeRawUnsafe(
-        `INSERT INTO "Chat" ("id", "instanceId", "remoteJid", "labels", "createdAt", "updatedAt")
+        `INSERT INTO ${postgresTable('Chat')} ("id", "instanceId", "remoteJid", "labels", "createdAt", "updatedAt")
          VALUES ($4, $2, $3, '[]'::jsonb, NOW(), NOW()) ON CONFLICT ("instanceId", "remoteJid")
        DO
         UPDATE
