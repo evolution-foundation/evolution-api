@@ -6,6 +6,7 @@ import {
   GroupDescriptionDto,
   GroupInvite,
   GroupJid,
+  GroupParticipantQuery,
   GroupPictureDto,
   GroupSendInvite,
   GroupSubjectDto,
@@ -21,6 +22,7 @@ import {
   getParticipantsSchema,
   groupInviteSchema,
   groupJidSchema,
+  groupParticipantQuerySchema,
   groupSendInviteSchema,
   toggleEphemeralSchema,
   updateGroupDescriptionSchema,
@@ -94,6 +96,25 @@ export class GroupRouter extends RouterBroker {
           schema: getParticipantsSchema,
           ClassRef: GetParticipant,
           execute: (instance, data) => groupController.fetchAllGroups(instance, data),
+        });
+
+        res.status(HttpStatus.OK).json(response);
+      })
+      /**
+       * @route GET /group/fetchGroupsByParticipant/:instanceName
+       * @description List the groups a participant (phone number or LID) belongs to
+       * @param {string} instanceName - Instance name
+       * @param {string} participant - Query parameter with a phone number or LID
+       * @returns {Array<{ id: string, subject: string }>} Matching group ids and subjects
+       * @throws {400} Missing/malformed participant or unsupported channel
+       * @throws {401} Unauthorized
+       */
+      .get(this.routerPath('fetchGroupsByParticipant'), ...guards, async (req, res) => {
+        const response = await this.groupParticipantQueryValidate<GroupParticipantQuery>({
+          request: req,
+          schema: groupParticipantQuerySchema,
+          ClassRef: GroupParticipantQuery,
+          execute: (instance, data) => groupController.fetchGroupsByParticipant(instance, data),
         });
 
         res.status(HttpStatus.OK).json(response);

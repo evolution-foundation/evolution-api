@@ -28,6 +28,10 @@ export class GetParticipant {
   getParticipants: string;
 }
 
+export class GroupParticipantQuery {
+  participant: string;
+}
+
 export class GroupInvite {
   inviteCode: string;
 }

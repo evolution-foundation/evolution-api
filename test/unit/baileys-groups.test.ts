@@ -212,3 +212,142 @@ describe('group metadata cache after the instance leaves a group', () => {
     expect(cacheDelete).toHaveBeenCalledWith(groupJid);
   });
 });
+
+describe('BaileysStartupService.fetchGroupsByParticipant', () => {
+  const phone = ['5511', '987654321'].join('');
+  const phoneJid = `${phone}@s.whatsapp.net`;
+  const lid = ['1000000', '00000001'].join('') + '@lid';
+  const otherLid = ['1000000', '00000002'].join('') + '@lid';
+  const otherGroupJid = ['1203630', '00000002'].join('') + '@g.us';
+  const lidOnlyGroupJid = ['1203630', '00000003'].join('') + '@g.us';
+
+  function serviceWith(groups: Record<string, any> | undefined, lidMapping?: any) {
+    const service = fakeService();
+    service.client = {
+      groupFetchAllParticipating: vi.fn(async () => groups),
+      signalRepository: lidMapping ? { lidMapping } : undefined,
+    };
+    service.profilePicture = vi.fn();
+    return service;
+  }
+
+  const groups = {
+    [groupJid]: {
+      id: groupJid,
+      subject: 'Equipe',
+      participants: [{ id: lid, phoneNumber: phoneJid }],
+    },
+    [otherGroupJid]: {
+      id: otherGroupJid,
+      subject: 'Outro',
+      participants: [{ id: otherLid }],
+    },
+    [lidOnlyGroupJid]: { id: lidOnlyGroupJid, subject: 'So LID', participants: [{ id: lid }] },
+  };
+
+  it('returns only the id and subject of the groups that match, without fetching pictures', async () => {
+    const service = serviceWith(groups);
+
+    const result = await service.fetchGroupsByParticipant({ participant: phone });
+
+    expect(result).toEqual([
+      { id: groupJid, subject: 'Equipe' },
+      { id: lidOnlyGroupJid, subject: 'So LID' },
+    ]);
+    expect(service.client.groupFetchAllParticipating).toHaveBeenCalledTimes(1);
+    expect(service.profilePicture).not.toHaveBeenCalled();
+  });
+
+  it('also finds groups that list the participant only by LID when the phone maps to that LID', async () => {
+    const lidMapping = { getLIDForPN: vi.fn(async () => lid), getPNForLID: vi.fn(async () => null) };
+    const service = serviceWith(groups, lidMapping);
+
+    const result = await service.fetchGroupsByParticipant({ participant: phone });
+
+    expect(result.map((group: any) => group.id).sort()).toEqual([groupJid, lidOnlyGroupJid].sort());
+  });
+
+  it('accepts a LID and resolves its phone number', async () => {
+    const lidMapping = {
+      getLIDForPN: vi.fn(async () => null),
+      getPNForLID: vi.fn(async () => phoneJid),
+    };
+    const service = serviceWith(groups, lidMapping);
+
+    const result = await service.fetchGroupsByParticipant({ participant: lid });
+
+    expect(result.map((group: any) => group.id).sort()).toEqual([groupJid, lidOnlyGroupJid].sort());
+  });
+
+  it('falls back to the group metadata when the LID mapping fails', async () => {
+    const lidMapping = {
+      getLIDForPN: vi.fn(async () => {
+        throw new Error('mapping unavailable');
+      }),
+      getPNForLID: vi.fn(async () => null),
+    };
+    const service = serviceWith(groups, lidMapping);
+
+    await expect(service.fetchGroupsByParticipant({ participant: phone })).resolves.toEqual([
+      { id: groupJid, subject: 'Equipe' },
+      { id: lidOnlyGroupJid, subject: 'So LID' },
+    ]);
+  });
+
+  it('uses the same captured client for groups and LID mapping when the socket is replaced mid-request', async () => {
+    const staleMapping = { getLIDForPN: vi.fn(async () => lid), getPNForLID: vi.fn(async () => null) };
+    const freshMapping = { getLIDForPN: vi.fn(async () => otherLid), getPNForLID: vi.fn(async () => null) };
+    const service = fakeService();
+    service.client = {
+      signalRepository: { lidMapping: staleMapping },
+      groupFetchAllParticipating: vi.fn(async () => {
+        service.client = {
+          signalRepository: { lidMapping: freshMapping },
+          groupFetchAllParticipating: vi.fn(async () => ({})),
+        };
+        return groups;
+      }),
+    };
+
+    const result = await service.fetchGroupsByParticipant({ participant: phone });
+
+    expect(result.map((group: any) => group.id).sort()).toEqual([groupJid, lidOnlyGroupJid].sort());
+    expect(staleMapping.getLIDForPN).toHaveBeenCalled();
+    expect(freshMapping.getLIDForPN).not.toHaveBeenCalled();
+  });
+
+  it('answers an error when the instance has no connected client', async () => {
+    const service = fakeService();
+
+    await expect(service.fetchGroupsByParticipant({ participant: phone })).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('answers an error when WhatsApp does not return the group list', async () => {
+    await expect(serviceWith(undefined).fetchGroupsByParticipant({ participant: phone })).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+
+  it('answers an empty list when the instance has no groups', async () => {
+    await expect(serviceWith({}).fetchGroupsByParticipant({ participant: phone })).resolves.toEqual([]);
+  });
+
+  it('answers an empty list when no group has the participant', async () => {
+    const service = serviceWith(groups);
+
+    await expect(service.fetchGroupsByParticipant({ participant: ['5511', '900000000'].join('') })).resolves.toEqual(
+      [],
+    );
+  });
+
+  it.each([
+    ['a malformed participant', { participant: 'abcde' }],
+    ['a group JID', { participant: groupJid }],
+    ['a missing participant', {}],
+  ])('rejects %s with 400 before querying WhatsApp', async (_name, query) => {
+    const service = serviceWith(groups);
+
+    await expect(service.fetchGroupsByParticipant(query as any)).rejects.toMatchObject({ status: 400 });
+    expect(service.client.groupFetchAllParticipating).not.toHaveBeenCalled();
+  });
+});

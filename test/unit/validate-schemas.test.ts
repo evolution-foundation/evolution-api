@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { validate } from 'jsonschema';
 
 import { readMessageSchema, whatsappNumberSchema } from '@validate/chat.schema';
-import { updateParticipantsSchema } from '@validate/group.schema';
+import { groupParticipantQuerySchema, updateParticipantsSchema } from '@validate/group.schema';
 import { textMessageSchema } from '@validate/message.schema';
 
 describe('textMessageSchema', () => {
@@ -82,5 +82,38 @@ describe('updateParticipantsSchema', () => {
 
   it('rejects inviteOnAddFailure that is not a boolean', () => {
     expect(validate({ ...base, inviteOnAddFailure: 'yes' }, updateParticipantsSchema).valid).toBe(false);
+  });
+});
+
+describe('groupParticipantQuerySchema', () => {
+  const phone = ['5511', '987654321'].join('');
+  const lid = ['1000000', '00000001'].join('') + '@lid';
+
+  it.each([
+    phone,
+    `+${phone}`,
+    '+55 (11) 98765-4321',
+    '(11) 98765-4321',
+    `${phone}@s.whatsapp.net`,
+    `${phone}:4@s.whatsapp.net`,
+    lid,
+    lid.replace('@', ':2@'),
+  ])('accepts %s', (participant) => {
+    expect(validate({ participant }, groupParticipantQuerySchema).valid).toBe(true);
+  });
+
+  it.each([
+    ['a missing participant', {}],
+    ['an empty participant', { participant: '' }],
+    ['a blank participant', { participant: '       ' }],
+    ['a participant that is too short', { participant: '1234' }],
+    ['letters', { participant: 'abcde' }],
+    ['a group JID', { participant: ['1203630', '00000001'].join('') + '@g.us' }],
+    ['another JID domain', { participant: `${phone}@c.us` }],
+    ['unexpected characters', { participant: `${phone}/../x` }],
+    ['too many digits', { participant: `${phone}${phone}` }],
+    ['a participant that is not a string', { participant: 5511987654321 }],
+  ])('rejects %s', (_name, body) => {
+    expect(validate(body, groupParticipantQuerySchema).valid).toBe(false);
   });
 });

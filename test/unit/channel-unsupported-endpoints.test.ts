@@ -39,3 +39,14 @@ describe('Baileys-only endpoints on the Cloud API and Evolution channels', () =>
     expect(service.prismaRepository.contact.updateMany).not.toHaveBeenCalled();
   });
 });
+
+describe('Group lookup by participant on the Cloud API and Evolution channels', () => {
+  it.each([
+    ['Cloud API', BusinessStartupService],
+    ['Evolution', EvolutionStartupService],
+  ])('%s: fetchGroupsByParticipant answers 400', async (_name, Service) => {
+    const service = fakeService(Service);
+
+    await expect(service.fetchGroupsByParticipant({ participant: number })).rejects.toMatchObject({ status: 400 });
+  });
+});

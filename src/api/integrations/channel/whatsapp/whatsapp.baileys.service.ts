@@ -24,6 +24,7 @@ import {
   GroupDescriptionDto,
   GroupInvite,
   GroupJid,
+  GroupParticipantQuery,
   GroupPictureDto,
   GroupSendInvite,
   GroupSubjectDto,
@@ -90,6 +91,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, InstanceConnectionStatus, Message, Prisma } from '@prisma/client';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
+import { addMappedIdentities, matchGroupsByParticipant, parseParticipant } from '@utils/groupParticipantMatch';
 import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
@@ -5757,6 +5759,34 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     return groups;
+  }
+
+  // Lists the groups where a participant (phone number or LID) is a member. It runs the same single
+  // WhatsApp query as fetchAllGroups, but skips the per-group profile picture lookups and returns
+  // only the id and subject of the groups that matched.
+  public async fetchGroupsByParticipant(query: GroupParticipantQuery) {
+    const candidates = parseParticipant(query?.participant);
+
+    if (!candidates) {
+      throw new BadRequestException(
+        'O "participant" deve ser um número de telefone ou um LID válido (ex.: "5511999990001" ou "123456789012345@lid")',
+      );
+    }
+
+    // Capture the client once so the groups and the LID mapping always come from the same socket.
+    const client = this.client;
+    if (!client?.groupFetchAllParticipating) {
+      throw new BadRequestException('A instância não está conectada ao WhatsApp');
+    }
+
+    const allGroups = await client.groupFetchAllParticipating();
+    if (!allGroups) {
+      throw new BadRequestException('Não foi possível obter os grupos da instância no WhatsApp');
+    }
+
+    await addMappedIdentities(candidates, client.signalRepository?.lidMapping);
+
+    return matchGroupsByParticipant(Object.values(allGroups), candidates);
   }
 
   public async inviteCode(id: GroupJid) {
