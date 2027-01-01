@@ -65,6 +65,11 @@ describe('readMessageSchema', () => {
     const { fromMe: _omit, ...rest } = ok;
     expect(validate({ readMessages: [rest] }, readMessageSchema).valid).toBe(false);
   });
+
+  it('accepts the participant of a group message', () => {
+    const group = { id: 'ABC', fromMe: false, remoteJid: '120363000000000001@g.us', participant: '123@lid' };
+    expect(validate({ readMessages: [group] }, readMessageSchema).valid).toBe(true);
+  });
 });
 
 describe('updateParticipantsSchema', () => {
