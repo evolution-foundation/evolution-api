@@ -996,6 +996,47 @@ describe('BaileysStartupService contract', () => {
       );
     });
 
+    it('does not mark received group messages as read when another member reads a message of this account', async () => {
+      const markRead = vi.spyOn(service as any, 'updateMessagesReadedByTimestamp');
+      await socket.emitEvents({
+        'message-receipt.update': [
+          { key: { id: 'G-2', remoteJid: group, fromMe: true }, receipt: { userJid: jid, readTimestamp: 1700000002 } },
+        ],
+      });
+      await settle();
+
+      expect(markRead).not.toHaveBeenCalled();
+      markRead.mockRestore();
+    });
+
+    it('marks received group messages as read when the receipt comes from this account (phone or LID)', async () => {
+      const markRead = vi.spyOn(service as any, 'updateMessagesReadedByTimestamp');
+      await socket.emitEvents({
+        'message-receipt.update': [
+          {
+            key: { id: 'G-3', remoteJid: group, fromMe: false },
+            receipt: { userJid: '1@lid', readTimestamp: 1700000003 },
+          },
+        ],
+      });
+      await settle();
+      await socket.emitEvents({
+        'message-receipt.update': [
+          {
+            key: { id: 'G-4', remoteJid: group, fromMe: false },
+            receipt: { userJid: '5511000000000@s.whatsapp.net', readTimestamp: 1700000004 },
+          },
+        ],
+      });
+      await settle();
+
+      expect(markRead.mock.calls).toEqual([
+        [group, 1700000003],
+        [group, 1700000004],
+      ]);
+      markRead.mockRestore();
+    });
+
     it('stores the error status of an outgoing message and marks it failed in Chatwoot', async () => {
       const stored = { id: 'row-9', key: { id: 'OUT-1', remoteJid: jid, fromMe: true }, chatwootMessageId: 55 };
       queryRawRef.current.mockResolvedValue([stored]);
