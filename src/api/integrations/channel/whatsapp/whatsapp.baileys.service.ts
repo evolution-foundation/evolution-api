@@ -104,6 +104,7 @@ import { useMultiFileAuthStateRedisDb } from '@utils/use-multi-file-auth-state-r
 import axios from 'axios';
 import makeWASocket, {
   AnyMessageContent,
+  areJidsSameUser,
   BinaryNode,
   BufferedEventData,
   BufferJSON,
@@ -2455,7 +2456,13 @@ export class BaileysStartupService extends ChannelStartupService {
                   });
                 }
 
-                if (typeof event.key.remoteJid === 'string' && typeof event.receipt.readTimestamp === 'number') {
+                // A read receipt from another member (reading a message sent by this account) says nothing
+                // about the received messages: only one from this account itself marks them as read.
+                if (
+                  typeof event.key.remoteJid === 'string' &&
+                  typeof event.receipt.readTimestamp === 'number' &&
+                  this.isOwnJid(event.receipt.userJid)
+                ) {
                   remotesJidMap[event.key.remoteJid] = event.receipt.readTimestamp;
                 }
               }
@@ -6105,6 +6112,13 @@ export class BaileysStartupService extends ChannelStartupService {
       });
       task.start();
     }
+  }
+
+  /** Whether the JID (phone number or LID, any device) belongs to this account. */
+  private isOwnJid(jid?: string): boolean {
+    if (!jid) return false;
+    const user = this.client?.user as { id?: string; lid?: string } | undefined;
+    return [user?.id, user?.lid, this.instance?.wuid].some((own) => !!own && areJidsSameUser(own, jid));
   }
 
   private async updateMessagesReadedByTimestamp(remoteJid: string, timestamp?: number): Promise<number> {
