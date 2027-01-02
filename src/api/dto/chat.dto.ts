@@ -73,12 +73,18 @@ class Key {
   fromMe: boolean;
   remoteJid: string;
 }
+
+/** Key of a read or played receipt. In a group, `participant` is the sender of the message. */
+export class ReceiptKey extends Key {
+  participant?: string;
+}
+
 export class ReadMessageDto {
-  readMessages: Key[];
+  readMessages: ReceiptKey[];
 }
 
 export class MarkMessageAsPlayedDto {
-  playedMessages: Key[];
+  playedMessages: ReceiptKey[];
 }
 
 export class LastMessage {

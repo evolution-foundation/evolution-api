@@ -12,6 +12,7 @@ import {
   OnWhatsAppDto,
   PrivacySettingDto,
   ReadMessageDto,
+  ReceiptKey,
   SendPresenceDto,
   UpdateContactDto,
   UpdateMessageDto,
@@ -4669,14 +4670,43 @@ export class BaileysStartupService extends ChannelStartupService {
     return onWhatsapp;
   }
 
+  /**
+   * In a group, WhatsApp only honours a read or played receipt that names the sender of each message
+   * (the `participant` of the key). Without it the receipt is silently dropped and the message stays
+   * unread on the phone and on the other linked devices. Callers may send the participant; when they
+   * do not, it is taken from the stored message.
+   */
+  private async withReceiptParticipants(keys: ReceiptKey[]): Promise<proto.IMessageKey[]> {
+    const missing = keys.filter((key) => isJidGroup(key.remoteJid) && !key.fromMe && !key.participant);
+
+    const participants = new Map<string, string>();
+    if (missing.length) {
+      const stored = await this.prismaRepository.message.findMany({
+        where: {
+          instanceId: this.instanceId,
+          OR: missing.map((key) => ({ key: { path: jsonPath('id'), equals: key.id } })),
+        },
+        select: { key: true },
+      });
+      for (const { key } of stored) {
+        const storedKey = key as proto.IMessageKey;
+        if (storedKey?.id && storedKey.participant && storedKey.remoteJid && isJidGroup(storedKey.remoteJid)) {
+          participants.set(`${storedKey.remoteJid}|${storedKey.id}`, storedKey.participant);
+        }
+      }
+    }
+
+    return keys.map(({ remoteJid, fromMe, id, participant }) => {
+      const found = participant || participants.get(`${remoteJid}|${id}`);
+      return found ? { remoteJid, fromMe, id, participant: found } : { remoteJid, fromMe, id };
+    });
+  }
+
   public async markMessageAsRead(data: ReadMessageDto) {
     try {
-      const keys: proto.IMessageKey[] = [];
-      data.readMessages.forEach((read) => {
-        if (!isJidBroadcast(read.remoteJid) && !isJidNewsletter(read.remoteJid)) {
-          keys.push({ remoteJid: read.remoteJid, fromMe: read.fromMe, id: read.id });
-        }
-      });
+      const keys = await this.withReceiptParticipants(
+        data.readMessages.filter((read) => !isJidBroadcast(read.remoteJid) && !isJidNewsletter(read.remoteJid)),
+      );
       await this.client.readMessages(keys);
       return { message: 'Read messages', read: 'success' };
     } catch (error) {
@@ -4686,12 +4716,9 @@ export class BaileysStartupService extends ChannelStartupService {
 
   public async markMessageAsPlayed(data: MarkMessageAsPlayedDto) {
     try {
-      const keys: proto.IMessageKey[] = [];
-      data.playedMessages.forEach((played) => {
-        if (isJidGroup(played.remoteJid) || isPnUser(played.remoteJid)) {
-          keys.push({ remoteJid: played.remoteJid, fromMe: played.fromMe, id: played.id });
-        }
-      });
+      const keys = await this.withReceiptParticipants(
+        data.playedMessages.filter((played) => isJidGroup(played.remoteJid) || isPnUser(played.remoteJid)),
+      );
       // Baileys exposes sendReceipts(keys, type) where type='played' triggers the
       // PLAYED ack (blue microphone). Used when an agent plays back an audio
       // message received from a contact, mirroring the contact's view in WhatsApp.
